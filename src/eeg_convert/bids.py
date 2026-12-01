@@ -9,10 +9,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 from . import __version__
-from .edf_write import UNIT, EdfInfo
+from .edf_write import TO_UNIT, UNIT, EdfInfo
 from .recording import Block, Recording
 
 EVENT_COLUMNS = ["onset", "duration", "datetime", "sample", "channel", "trial_type", "source", "value"]
@@ -93,14 +93,20 @@ def channel_columns(block: Block) -> list[str]:
     return CHANNEL_COLUMNS + (["reference"] if any(c.reference for c in block.channels) else [])
 
 
-def channel_rows(block: Block, info: EdfInfo) -> list[dict]:
+def channel_rows(block: Block, info: Optional[EdfInfo] = None) -> list[dict]:
     # type (SEEG / ECOG / EEG) is not in the vendor file: left n/a, to fill in by hand
     return [dict(name=c.label, type=None, units=UNIT, sampling_frequency=f"{block.srate:g}",
                  low_cutoff=c.highpass_hz, high_cutoff=c.lowpass_hz, status="good", reference=c.reference)
             for c in block.channels]
 
 
-def recording_json(rec: Recording, block: Block, info: EdfInfo) -> dict:
+def _channels_without_edf(block: Block) -> list[dict]:
+    return [{"Label": c.label, "Unit": UNIT, "LSB": c.lsb * TO_UNIT[c.unit],
+             **({"Source": c.source} if c.source else {})} for c in block.channels]
+
+
+def recording_json(rec: Recording, block: Block, info: Optional[EdfInfo]) -> dict:
+    """info: the EDF written for the block; None when no EDF was written."""
     out = {
         "SourceFile": rec.path.name,
         "SourceFormat": rec.format,
@@ -111,7 +117,7 @@ def recording_json(rec: Recording, block: Block, info: EdfInfo) -> dict:
         "SamplingFrequency": block.srate,
         "Samples": block.n_samples,
         "DurationSeconds": block.n_samples / block.srate,
-        "EDF": {
+        "EDF": None if info is None else {
             "File": info.path.name,
             "RecordSamples": info.record_samples,
             "RecordDuration": info.record_duration,
@@ -119,12 +125,14 @@ def recording_json(rec: Recording, block: Block, info: EdfInfo) -> dict:
             "PaddingSamples": info.padding,
             "Note": "EDF stores the start time to the second; RecordingStart is exact",
         },
-        "Channels": [{"Label": s.label, "Unit": UNIT, "LSB": s.lsb,
+        "Channels": _channels_without_edf(block) if info is None else [
+                     {"Label": s.label, "Unit": UNIT, "LSB": s.lsb,
                       "DigitalRange": [s.dig_min, s.dig_max], "PhysicalRange": [s.phys_min, s.phys_max],
                       "DataRange": [s.data_min, s.data_max], "ScaleExact": s.exact,
                       "ScaleRelativeError": s.relative_error,
                       **({"Source": c.source} if c.source else {})}
                      for s, c in zip(info.scales, block.channels)],
+        **({"Note": "No EDF written (pipeline default): the detector reads the original file directly"} if info is None else {}),
         "GeneratedBy": [GENERATED_BY],
     }
     if block.source:

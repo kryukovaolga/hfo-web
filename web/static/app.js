@@ -389,9 +389,12 @@ async function workerCap(it, nChannels, notch) {
   return Math.min(k, fit);
 }
 
-// One EDF ({file, info}): plan the channels, give them out one at a time to the workers, merge.
-async function analyze(it, cfg, strict, onProgress) {
-  const labels = await call("plan", { file: it.file, cfg });
+// One target (an EDF {file}, or a block of a vendor recording {files, folder, block}) with
+// info.n_samples: plan the channels, give them out one at a time to the workers (each
+// channel with all bands, read once), merge per band. Returns one result per band.
+async function analyze(it, target, bands, strict, onProgress) {
+  const cfgs = bands.map((b) => b.cfg), cfg = cfgs[0];
+  const labels = await call("plan", { target, cfg });
   const k = await workersFor(it, labels.length, cfg.notch.enabled);
   const pool = await useEngines(k);
   log(`    ${labels.length} channels, ${k} worker${k > 1 ? "s" : ""}`);
@@ -402,16 +405,19 @@ async function analyze(it, cfg, strict, onProgress) {
     const line = `    ${m.level === "INFO" ? "" : m.level + " "}${m.msg}`;
     if (!seen.has(line)) { seen.add(line); log(line); }
   };
-  const queue = [...labels], parts = [];
+  const queue = [...labels], parts = cfgs.map(() => []);
   await Promise.all(pool.map(async (engine) => {
     while (queue.length && !cancelled) {
       const label = queue.shift();
-      parts.push(await engine.call("runChannels", { file: it.file, cfg, labels: [label] }, onLog));
+      const perBand = await engine.call("runChannels", { target, cfgs, labels: [label] }, onLog);
+      perBand.forEach((part, b) => parts[b].push(part));
       frac[label] = 1; onProgress(frac);
     }
   }));
   if (cancelled) throw new Error("cancelled");
-  return call("writeResults", { file: it.file, cfg, strict, parts });
+  const out = [];
+  for (const [b, c] of cfgs.entries()) out.push(await call("writeResults", { target, cfg: c, strict, parts: parts[b] }));
+  return out;
 }
 
 // Files written for one input: for a vendor recording, the converted EDF (if kept) and its
@@ -430,34 +436,35 @@ function plannedNames(it, bands) {
   return names;
 }
 
-// All bands on one EDF ({file, info}); label prefixes the status for the EDF files of a
-// vendor recording.
-async function runBands(it, edf, bands, strict, t, label = "") {
+// All bands on one target ({target, info, name}: an EDF, or a block of a vendor recording
+// named as its EDF would be); label prefixes the status for the blocks of a vendor recording.
+async function runBands(it, one, bands, strict, t, label = "") {
+  log(`  ${label}${bands.map((b) => `${b.name} (${b.freq[0]}–${b.freq[1]} Hz)`).join(", ")}`);
+  const results = await analyze(one, one.target, bands, strict, (frac) => {
+    const v = Object.values(frac), all = v.reduce((x, y) => x + y, 0) / v.length;
+    const secs = (performance.now() - t) / 1000;
+    const eta = all > 0.02 ? ` · about ${mmss(secs * (1 - all) / all)} left` : "";
+    setStatus(it, `${label}${Math.floor(all * 100)}%${eta}`);
+    overall.textContent = `${one.name}: ${Math.floor(all * 100)}%${eta}`;
+  });
   const counts = [];
   for (const [b, band] of bands.entries()) {
-    log(`  ${label}${band.name} (${band.freq[0]}–${band.freq[1]} Hz)`);
-    const res = await analyze(edf, band.cfg, strict, (frac) => {
-      const v = Object.values(frac), part = v.reduce((x, y) => x + y, 0) / v.length;
-      const all = (b + part) / bands.length, secs = (performance.now() - t) / 1000;
-      const eta = all > 0.02 ? ` · about ${mmss(secs * (1 - all) / all)} left` : "";
-      setStatus(it, `${label}${band.name}: ${Math.floor(part * 100)}% · total ${Math.floor(all * 100)}%${eta}`);
-      overall.textContent = `${edf.file.name}: ${Math.floor(all * 100)}%${eta}`;
-    });
-    const names = outputNames(edf.file.name, band);
+    const res = results[b], names = outputNames(one.name, band);
     await saveFile(names.events, res.events);
     await saveFile(names.summary, res.summary);
-    log(`    ${res.n_events} events in ${res.n_channels} channels → ${names.events}, ${names.summary}`);
+    log(`    ${band.name}: ${res.n_events} events in ${res.n_channels} channels → ${names.events}, ${names.summary}`);
     counts.push(`${label}${band.name} ${res.n_events}`);
   }
   return counts;
 }
 
-// Vendor recording: convert (EDF per animal and block on the private disk), save the tables
-// (and the EDF), analyze each EDF.
+// Vendor recording: save its tables (and, if asked, the EDF of each animal and block,
+// converted on the private disk), then analyze each block directly from the original.
 async function runVendor(it, bands, strict, t) {
-  setStatus(it, "converting…");
-  const names = it.info.vendor.blocks.map((b) => b.edf);
-  const conv = await call("convertRecording", { files: it.files, folder: it.folder, name: it.info.vendor.name, names }, (m) => {
+  const withEdf = $("#saveEdf").checked;
+  setStatus(it, withEdf ? "converting…" : "reading comments…");
+  const blocks = it.info.vendor.blocks, names = blocks.map((b) => b.edf);
+  const conv = await call("convertRecording", { files: it.files, folder: it.folder, name: it.info.vendor.name, names: withEdf ? names : null }, (m) => {
     if (m.convert) {
       const pct = Math.floor(m.convert.fraction * 100);
       const which = names.length > 1 ? ` ${names[m.convert.block - 1]}` : "";
@@ -466,20 +473,23 @@ async function runVendor(it, bands, strict, t) {
     } else if (m.msg) log(`    ${m.level === "INFO" ? "" : m.level + " "}${m.msg}`);
   });
   try {
-    log(`  converted in ${mmss((performance.now() - t) / 1000)}: ${conv.blocks.map((b) => `${b.edf} (${b.n_comments} comments)`).join(", ")}`);
-    const counts = [];
+    log(`  ${withEdf ? "converted" : "tables"} in ${mmss((performance.now() - t) / 1000)}: ` +
+        blocks.map((b, k) => `${b.edf.replace(/\.edf$/i, "")} (${conv.blocks[k].n_comments} comments)`).join(", "));
     for (const b of conv.blocks) {
-      if (cancelled) throw new Error("cancelled");
-      const file = await convertedFile(conv.dir, b.edf);
       for (const [name, text] of Object.entries(b.sidecars)) await saveFile(name, text);
-      if ($("#saveEdf").checked) await saveFile(b.edf, file);
-      counts.push(...await runBands(it, { file, info: { n_samples: b.n_samples } }, bands, strict, t,
-        conv.blocks.length > 1 ? `${b.edf}: ` : ""));
+      if (withEdf) await saveFile(b.edf, await convertedFile(conv.dir, b.edf));
     }
-    return counts;
   } finally {
-    await removeConverted(conv.dir);
+    if (conv.dir) await removeConverted(conv.dir);
   }
+  const counts = [];
+  for (const [k, b] of blocks.entries()) {
+    if (cancelled) throw new Error("cancelled");
+    const target = { files: it.files, folder: it.folder, block: k };
+    counts.push(...await runBands(it, { target, info: { n_samples: b.n_samples }, name: b.edf }, bands, strict, t,
+      blocks.length > 1 ? `${b.edf.replace(/\.edf$/i, "")}: ` : ""));
+  }
+  return counts;
 }
 
 startBtn.onclick = async () => {
@@ -502,7 +512,8 @@ startBtn.onclick = async () => {
     log(`▶ ${it.label}`);
     const t = performance.now();
     try {
-      const counts = it.info.vendor ? await runVendor(it, bands, strict, t) : await runBands(it, it, bands, strict, t);
+      const counts = it.info.vendor ? await runVendor(it, bands, strict, t)
+        : await runBands(it, { target: { file: it.file }, info: it.info, name: it.file.name }, bands, strict, t);
       setStatus(it, `✓ ${counts.join(", ")} events`, "ok");
       log(`  done in ${mmss((performance.now() - t) / 1000)}`);
       done++;

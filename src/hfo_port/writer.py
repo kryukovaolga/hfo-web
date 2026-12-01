@@ -27,10 +27,19 @@ from .pipeline import RunResult
 PREFIX = "HFOEvents_"
 
 
-def output_paths(edf_path: str | Path, out_dir: str | Path | None = None) -> tuple[Path, Path]:
+def output_paths(edf_path: str | Path, out_dir: str | Path | None = None, cfg=None,
+                 stem: str | None = None) -> tuple[Path, Path]:
+    """HFOApp's names HFOEvents_<stem>.txt / ..._summary.txt; when the config has a band
+    name (cfg.name), the web app's names <stem>_<name>_<lo>-<hi>Hz_events.txt / _summary.txt.
+    stem: instead of the input file's (one block / animal of an original recording)."""
     edf_path = Path(edf_path)
     out_dir = Path(out_dir) if out_dir else edf_path.parent
-    events = out_dir / f"{PREFIX}{edf_path.stem}.txt"
+    stem = stem or edf_path.stem
+    if cfg is not None and cfg.name:
+        lo, hi = cfg.bpfreq
+        base = f"{stem}_{cfg.name}_{lo:g}-{hi:g}Hz"
+        return out_dir / f"{base}_events.txt", out_dir / f"{base}_summary.txt"
+    events = out_dir / f"{PREFIX}{stem}.txt"
     return events, out_dir / f"{events.stem}_summary.txt"
 
 
@@ -57,7 +66,7 @@ def header_lines(res: RunResult, strict: bool) -> list[str]:
         "File created by HFOApp. DO NOT EDIT.",
         "Number of header lines:  11",
         "Number of trials: 1",
-        f"Data file: {Path(h.path).resolve()}",
+        f"Data file: {Path(h.path).resolve()}" + (f" ({h.note})" if getattr(h, "note", "") else ""),
         f"Time: {_fmt_time(start)} - {_fmt_time(end)}",
         f"Total number of channels: {h.n_channels}",
         f"Length of data: {num2str(n / srate)} s",

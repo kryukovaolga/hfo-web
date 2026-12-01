@@ -59,7 +59,7 @@ class Recording:
     name: str = ""                  # base of the output names (default: the file name without extension)
 
     def stem(self, block: Block) -> str:
-        """<name>[_<group>][_blockNN]: block number only when the group has several blocks."""
+        """<name>[_<group>][_blockNN]: block number only when that group has several blocks."""
         stem = self.name or self.path.stem
         if block.group:
             stem += f"_{block.group}"

@@ -91,10 +91,18 @@ function withInput(files, folder, fn) {
   }
 }
 
-// Vendor recording -> one EDF per block in a new folder of the private disk (sync access
-// handles, only available in workers); the page reads them back as File objects. Sidecar
-// tables come back as text.
+// What the analysis reads: an EDF ({file}) or one block of a vendor recording read
+// directly ({files, folder, block}: block = index among all its blocks and animals).
+function withTarget(t, fn) {
+  return t.file ? withFile(t.file, (p) => fn(p, -1)) : withInput(t.files, t.folder, (p) => fn(p, t.block));
+}
+
+// Vendor recording -> its tables (text) and, when names are given (the user wants the EDF
+// files), one EDF per block in a new folder of the private disk (sync access handles, only
+// available in workers); the page reads them back as File objects.
 async function convertRecording({ id, files, folder, name, names }) {
+  const post = (s) => self.postMessage({ id, log: JSON.parse(s) });
+  if (!names) return { dir: null, blocks: JSON.parse(withInput(files, folder, (p) => api.convert_recording(p, null, "/converted", post, name))) };
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle(CONVERT_PREFIX + crypto.randomUUID(), { create: true });
   const handles = {};
@@ -103,7 +111,6 @@ async function convertRecording({ id, files, folder, name, names }) {
       const fh = await dir.getFileHandle(name, { create: true });
       handles[name] = await fh.createSyncAccessHandle();
     }
-    const post = (s) => self.postMessage({ id, log: JSON.parse(s) });
     const blocks = JSON.parse(withInput(files, folder, (p) => api.convert_recording(p, handles, "/converted", post, name)));
     return { dir: dir.name, blocks };
   } finally {
@@ -117,15 +124,17 @@ const handlers = {
   convertRecording,
   inspect: ({ file }) => JSON.parse(withFile(file, (p) => api.inspect(p))),
   scratchBytes: ({ n, notch }) => api.scratch_bytes(n, notch),
-  plan: ({ file, cfg }) => JSON.parse(withFile(file, (p) => api.plan(p, JSON.stringify(cfg)))),
-  // The result stays a JSON string (it may contain NaN): it goes back to writeResults as is.
-  runChannels: async ({ id, file, cfg, labels }) => {
+  plan: ({ target, cfg }) => JSON.parse(withTarget(target, (p, b) => api.plan(p, JSON.stringify(cfg), b))),
+  // All bands of one channel at once (each channel read once). The result: one JSON string
+  // per band (it may contain NaN), which goes back to writeResults as is.
+  runChannels: async ({ id, target, cfgs, labels }) => {
     const handles = await openScratch();
     const post = (s) => self.postMessage({ id, log: JSON.parse(s) });
-    return withFile(file, (p) => api.run_channels(p, JSON.stringify(cfg), JSON.stringify(labels), post, handles));
+    return JSON.parse(withTarget(target, (p, b) =>
+      api.run_channels(p, JSON.stringify(cfgs), JSON.stringify(labels), post, handles, null, b)));
   },
-  writeResults: ({ file, cfg, strict, parts }) =>
-    JSON.parse(withFile(file, (p) => api.write_results(p, JSON.stringify(cfg), strict, "/output", parts))),
+  writeResults: ({ target, cfg, strict, parts }) =>
+    JSON.parse(withTarget(target, (p, b) => api.write_results(p, JSON.stringify(cfg), strict, "/output", parts, null, b))),
 };
 
 self.onmessage = async ({ data }) => {

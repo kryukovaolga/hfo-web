@@ -9,7 +9,7 @@ Automatic detection of high frequency oscillations (HFOs) in EEG / iEEG recordin
 - **Nothing to install**: made for current Chrome, Edge, Firefox and Safari, on Windows or macOS.
 - **Your recordings never leave your computer.** The page downloads only the program; the analysis runs inside the browser and the result files are saved on your computer. You can check it: once the page has loaded, disconnect from the internet — the analysis still works.
 - **Long recordings**: 24 h at 4 kHz take about 6–12 minutes per band, depending on the computer.
-- **LabChart and Neuralynx recordings** are accepted too: the page converts them to EDF first, without the vendors' software, then analyzes them like any EDF (see below).
+- **LabChart and Neuralynx recordings** are accepted too, without the vendors' software: the page reads the original files directly and saves their comments in a table; an EDF copy only if you ask for it (see below).
 
 ## What it computes
 
@@ -19,31 +19,31 @@ Also available: *Hilbert Detector (RippleLab)*.
 
 ## LabChart files
 
-A `.adicht` file is converted in the page, then each part is analyzed:
+A `.adicht` file is read in the page and each part is analyzed directly from it:
 
-- **one EDF per block** (LabChart starts a new block each time the recording is stopped and restarted): `<name>.edf`, or `<name>_block01.edf`, `_block02.edf`, … — the samples are the stored integer values, unchanged;
+- **one analysis per block** (LabChart starts a new block each time the recording is stopped and restarted): result files named `<name>_…`, or `<name>_block01_…`, `<name>_block02_…`; the samples are the stored integer values × the file's scale;
 - **the comments** in a table, `<name>_events.tsv` (+ `.json` describing the columns), following the [BIDS](https://bids-specification.readthedocs.io) events format: time from the start of the file, local date and time, sample, channel, text;
 - `<name>_channels.tsv` (channels, units, sampling rate, hardware filters) and `<name>_recording.json` (exact start time, scale of each channel).
 
-Saving the EDF can be switched off (it is large: about 0.17 GB per hour with 6 channels at 4 kHz). Supported: LabChart for Windows files with recorded channels at one sampling rate; calculated channels and LabChart for Mac documents are refused with a message. The file is read in pieces, so long recordings (24 h and more) fit in the browser's memory.
+**EDF copy, on request**: tick *Also save an EDF…* to get `<name>.edf` (or `<name>_block01.edf`, …) as well, with the stored integer values unchanged; it is not needed for the analysis and is large (about 0.17 GB per hour with 6 channels at 4 kHz), so it is off by default. Supported: LabChart for Windows files with recorded channels at one sampling rate; calculated channels and LabChart for Mac documents are refused with a message. The file is read in pieces, so long recordings (24 h and more) fit in the browser's memory.
 
 ## Neuralynx recordings
 
 A Neuralynx session (Cheetah: one `.ncs` file per channel) can be given as its folder (drop it, or *Choose a Neuralynx folder…*), as a `.zip` of the folder, or as its `.ncs` files chosen together. Comments saved by Persyst in a layout file (`.lay`) next to the data are read too.
 
-- Channels are grouped by the part of their name before the last space (`R1 CA1` → group `R1`), e.g. several animals recorded together: **one EDF per group**, `<session>_<group>.edf`; pauses in the recording (timestamp jumps) start a new block.
-- Samples are the stored integer values, unchanged; the reference of each channel and the other header details go to the channel and recording tables.
-- The Persyst comments go to each group's `_events.tsv`, with their time from the start of the recording.
+- Channels are grouped by the part of their name before the last space (`R1 CA1` → group `R1`), e.g. several animals recorded together: **one analysis per group**, files `<session>_<group>_…` (and `<session>_<group>.edf` if the EDF copy is asked for); pauses in the recording (timestamp jumps) start a new block.
+- Samples are the stored integer values × the file's scale; the first and last records of a cut file count only their valid samples; the reference of each channel and the other header details go to the channel and recording tables.
+- The Persyst comments go to each animal's `_events.tsv`, with their time from the start of the recording.
 
 ## How it works
 
 The page runs Python ([Pyodide](https://pyodide.org): Python, numpy and scipy compiled to WebAssembly) inside the browser:
 
 - `src/hfo_port/` — the detector (filters, envelope, z-score, events, HFOApp's file format);
-- `src/eeg_convert/` — LabChart `.adicht` and Neuralynx `.ncs` (+ Persyst `.lay`) → EDF + tables; LabChart files are read with the open-source reader [adichtion](https://github.com/emilwalsted/adichtion) (pinned version, checked by SHA-256 when the page is built);
+- `src/eeg_convert/` — LabChart `.adicht` and Neuralynx `.ncs` (+ Persyst `.lay`) readers → tables (and EDF on request); LabChart files are read with the open-source reader [adichtion](https://github.com/emilwalsted/adichtion) (pinned version, checked by SHA-256 when the page is built);
 - `web/` — the page (`static/`), the browser adapter (`py/hfo_web.py`) and the build script (`build.py`);
 - long recordings are processed in blocks; temporary arrays are kept in the browser's private storage on your disk and deleted at the end;
-- several channels are analyzed at the same time, depending on processor, memory and disk space.
+- several channels are analyzed at the same time, depending on processor, memory and disk space; each channel is read once for all bands.
 
 Run it on your own computer:
 

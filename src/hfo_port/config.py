@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,8 +24,19 @@ DETECTOR_DEFAULTS: dict[str, dict[str, Any]] = {
 GUI_HEADER_DEFAULTS = {"onset": 3, "inclusion": 5, "cycles": 3, "baseline": "5 s"}
 
 
+# The two default bands: the defaults of the command line, the pipeline stage and the web
+# app (whose page has its own copy of the values).
+DEFAULT_BANDS: list[dict[str, Any]] = [
+    {"name": "HFO", "event_type": "ripple", "bandpass": {"freq": [100, 250], "type": "fir"},
+     "params": {"epoch": 600, "z_thresh": 2, "peak_thresh": 2, "nocycle_thresh": 4}},
+    {"name": "pHFO", "event_type": "fastripple", "bandpass": {"freq": [250, 800], "type": "fir"},
+     "params": {"epoch": 600, "z_thresh": 3, "peak_thresh": 3, "nocycle_thresh": 4}},
+]
+
+
 @dataclass
 class Config:
+    name: str | None = None         # band name: output files <stem>_<name>_<lo>-<hi>Hz_*.txt
     detector: str = "hfoapp_hilbert"
     event_type: str = "ripple"
     bpfreq: tuple[float, float] = (80.0, 250.0)
@@ -47,7 +59,7 @@ class Config:
 PROCESSING_DEFAULTS = {"mode": "auto", "max_whole_samples": 50_000_000,
                        "block_seconds": 600, "margin_seconds": 120, "tmp_dir": None}
 
-_TOP_KEYS = {"detector", "event_type", "bandpass", "notch", "channels", "montage",
+_TOP_KEYS = {"name", "detector", "event_type", "bandpass", "notch", "channels", "montage",
              "duplicate_labels", "params", "header", "processing"}
 
 
@@ -61,6 +73,12 @@ def from_dict(d: dict[str, Any], source: str = "<dict>") -> Config:
     d = d or {}
     _check_keys("config", d, _TOP_KEYS)
     cfg = Config(source=source)
+
+    if d.get("name") is not None:
+        # as the web app: letters, digits and '-' only (the name goes into file names)
+        cfg.name = re.sub(r"[^A-Za-z0-9-]+", "-", str(d["name"]).strip())
+        if not cfg.name.strip("-"):
+            raise ValueError("name must contain letters or digits")
 
     cfg.detector = d.get("detector", cfg.detector)
     if cfg.detector not in DETECTORS:
@@ -113,6 +131,22 @@ def from_dict(d: dict[str, Any], source: str = "<dict>") -> Config:
 def load(path: str | Path) -> Config:
     with open(path, encoding="utf-8") as f:
         return from_dict(yaml.safe_load(f), source=str(path))
+
+
+def default_bands() -> list[Config]:
+    """The default bands (DEFAULT_BANDS), one Config each."""
+    return [from_dict(b, source=f"<default band: {b['name']}>") for b in DEFAULT_BANDS]
+
+
+def load_all(paths) -> list[Config]:
+    """Configs from YAML paths (one per band); none -> the default bands. Several configs
+    must have different names, so that their output files differ."""
+    cfgs = [load(p) for p in paths] if paths else default_bands()
+    if len(cfgs) > 1:
+        names = [c.name for c in cfgs]
+        if None in names or len(set(names)) != len(names):
+            raise ValueError("with several configurations, each needs its own 'name' (band name)")
+    return cfgs
 
 
 def as_dict(cfg: Config) -> dict[str, Any]:

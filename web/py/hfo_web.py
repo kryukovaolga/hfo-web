@@ -8,8 +8,12 @@ The validated package src/hfo_port is used as is. Browser-specific parts:
   opened by worker.js, wrapped by hfo_port.scratch.ScratchArray (same float64 bytes);
 - progress messages for the page;
 - vendor recordings (LabChart .adicht; Neuralynx .ncs folder or .zip, with Persyst .lay
-  comments): converted by src/eeg_convert, the EDF files written to the browser's private
-  disk (HandleFile), then analyzed like any EDF.
+  comments): analyzed directly from the original (hfo_port.source.BlockSource, one block /
+  animal at a time: `block` >= 0 below); src/eeg_convert writes their
+  comment / channel / recording tables, and the EDF files only when the user asks for them
+  (to the browser's private disk, HandleFile).
+- several bands at once: each channel is read once for all of them (pipeline.run_bands,
+  without decoding it again).
 
 Entry points: inspect(), run() and the plan / run_channels / write_results trio, and
 inspect_recording() / convert_recording() (worker.js); config_from_yaml() (test/check.mjs).
@@ -25,7 +29,9 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from hfo_port import __version__, blocked, config, pipeline, writer
+from contextlib import contextmanager
+
+from hfo_port import __version__, blocked, config, pipeline, source, writer
 from hfo_port.edf import EdfReader, read_header
 
 CHUNK_BYTES = 32 << 20  # raw bytes read at a time
@@ -112,6 +118,40 @@ class WebEdfReader(EdfReader):
 
 
 pipeline.EdfReader = WebEdfReader
+
+
+class WebBlockSource(source.BlockSource):
+    """A block of an original recording, with the page's progress messages. No count cache:
+    in the browser a scratch file would live in WebAssembly memory (4 GB at most), so block
+    processing decodes the samples again for each band."""
+
+    cached = None
+
+    def read_range(self, index: int, start: int, stop: int) -> np.ndarray:
+        if _progress is not None:
+            _progress.on_read(index)
+        return super().read_range(index, start, stop)
+
+
+@contextmanager
+def _source(path: str, block: int = -1):
+    """block < 0: the EDF at path; else block number `block` (0-based, all animals in the
+    order of inspect_recording) of the vendor recording at path, read directly."""
+    if block < 0:
+        with WebEdfReader(path) as r:
+            yield r
+        return
+    from eeg_convert.convert import open_recording
+    with open_recording(path) as rec:
+        b = rec.blocks[block]
+        yield WebBlockSource(b, rec.path, source._note(rec, b))
+
+
+def _header(path: str, block: int = -1):
+    if block < 0:
+        return read_header(path)
+    with _source(path, block) as r:
+        return r.header
 
 
 class HandleStore:
@@ -206,10 +246,17 @@ def _config(cfg_json: str, processing_json: str | None = None) -> config.Config:
     return config.from_dict(d, source="web app")
 
 
-def plan(path: str, cfg_json: str) -> str:
-    """Labels of the channels that will be analyzed, in EDF order."""
-    cfg = _config(cfg_json)
-    labels, to_analyze = pipeline._labels(read_header(path).labels, cfg.duplicate_labels)
+def _configs(cfg_json: str, processing_json: str | None = None) -> list[config.Config]:
+    """One config (a JSON object) or several bands (a JSON array of objects)."""
+    d = json.loads(cfg_json)
+    return [_config(json.dumps(x), processing_json) for x in (d if isinstance(d, list) else [d])]
+
+
+def plan(path: str, cfg_json: str, block: int = -1) -> str:
+    """Labels of the channels that will be analyzed, in file order (the bands of one run
+    share the channel choice: the first config decides)."""
+    cfg = _configs(cfg_json)[0]
+    labels, to_analyze = pipeline._labels(_header(path, block).labels, cfg.duplicate_labels)
     if cfg.channels != "all":
         missing = set(cfg.channels) - set(labels)
         if missing:
@@ -218,13 +265,7 @@ def plan(path: str, cfg_json: str) -> str:
     return json.dumps([labels[i] for i in to_analyze])
 
 
-def run_channels(path: str, cfg_json: str, labels_json: str, post, scratch=None,
-                 processing_json: str | None = None) -> str:
-    """Events of some channels, as JSON (exact floats; NaN allowed, so the page must pass
-    the text back to write_results() without parsing it)."""
-    d = json.loads(cfg_json)
-    d["channels"] = json.loads(labels_json)
-    res = _run(path, json.dumps(d), post, scratch, processing_json)
+def _part(res) -> str:
     return json.dumps([{
         "label": c.label, "location": c.events.location.tolist(),
         "no_cycles": c.events.no_cycles.tolist(), "peak_zscore": c.events.peak_zscore.tolist(),
@@ -232,14 +273,29 @@ def run_channels(path: str, cfg_json: str, labels_json: str, post, scratch=None,
     } for c in res.channels])
 
 
+def run_channels(path: str, cfg_json: str, labels_json: str, post, scratch=None,
+                 processing_json: str | None = None, block: int = -1) -> str:
+    """Events of some channels, as JSON (exact floats; NaN allowed, so the page must pass
+    the text back to write_results() without parsing it). cfg_json: one config, or a JSON
+    array of configs (bands): then a JSON array with one such text per band."""
+    several = isinstance(json.loads(cfg_json), list)
+    d = json.loads(cfg_json)
+    bands = d if several else [d]
+    for b in bands:
+        b["channels"] = json.loads(labels_json)
+    results = _run(path, json.dumps(bands), post, scratch, processing_json, block)
+    parts = [_part(r) for r in results]
+    return json.dumps(parts) if several else parts[0]
+
+
 def write_results(path: str, cfg_json: str, strict: bool, out_dir: str, parts: list,
-                  processing_json: str | None = None) -> str:
-    """Merge the run_channels() outputs of one file and write HFOApp's two files."""
+                  processing_json: str | None = None, block: int = -1) -> str:
+    """Merge the run_channels() outputs of one file (one band) and write HFOApp's two files."""
     from hfo_port.detectors import Events
     cfg = _config(cfg_json, processing_json)
-    h = read_header(path)
+    h = _header(path, block)
     labels, _ = pipeline._labels(h.labels, cfg.duplicate_labels)
-    order = json.loads(plan(path, cfg_json))
+    order = json.loads(plan(path, cfg_json, block))
     found = {c["label"]: c for part in parts for c in json.loads(part)}
     channels = [pipeline.ChannelResult(lab, Events(
         location=np.array(found[lab]["location"], dtype=np.int64).reshape(-1, 2),
@@ -263,8 +319,9 @@ def _write(res, path: str, strict: bool, out_dir: str) -> str:
     })
 
 
-def _run(path, cfg_json, post, scratch, processing_json):
-    """pipeline.run with log relay, progress and scratch storage set up."""
+def _run(path, cfg_json, post, scratch, processing_json, block=-1):
+    """pipeline.run_bands with log relay, progress and scratch storage set up. cfg_json:
+    one config (returns its RunResult) or a JSON array of configs (returns a list)."""
     global _progress
     handler = _Relay(post)
     log = logging.getLogger("hfo_port")
@@ -275,13 +332,18 @@ def _run(path, cfg_json, post, scratch, processing_json):
         blocked.Workspace.store_factory = staticmethod(
             lambda name, nbytes: HandleStore(getattr(scratch, name), nbytes))
     try:
-        cfg = _config(cfg_json, processing_json)
-        h = read_header(path)
-        labels, to_analyze = pipeline._labels(h.labels, cfg.duplicate_labels)
-        if cfg.channels != "all":
-            to_analyze = [i for i in to_analyze if labels[i] in cfg.channels]
-        _progress = _Progress(post, labels, to_analyze, h.n_samples)
-        return pipeline.run(path, cfg)
+        several = isinstance(json.loads(cfg_json), list)
+        cfgs = _configs(cfg_json, processing_json)
+        cfg = cfgs[0]
+        with _source(path, block) as reader:
+            h = reader.header
+            labels, to_analyze = pipeline._labels(h.labels, cfg.duplicate_labels)
+            if cfg.channels != "all":
+                to_analyze = [i for i in to_analyze if labels[i] in cfg.channels]
+            # block processing: every band does its scratch I/O
+            _progress = _Progress(post, labels, to_analyze, h.n_samples * len(cfgs))
+            results = pipeline.run_bands(reader, cfgs)
+        return results if several else results[0]
     finally:
         _progress = None
         blocked.Workspace.store_factory = None
@@ -376,8 +438,10 @@ def inspect_recording(path: str, name: str = "") -> str:
 
 
 def convert_recording(path: str, handles, out_dir: str, post, name: str = "") -> str:
-    """Convert a vendor recording; EDF files to handles (JS object {edf name: sync access
-    handle}), sidecars to out_dir (in-memory FS), returned as text with the EDF names."""
+    """Tables of a vendor recording (sidecars to out_dir, the in-memory FS, returned as
+    text) and, when handles is a JS object {edf name: sync access handle}, its EDF files.
+    handles null: no EDF (the analysis reads the original)."""
+    write_edf = handles is not None and type(handles).__name__ != "JsNull"
     from eeg_convert.convert import convert
     handler = _Relay(post)
     log = logging.getLogger("eeg_convert")
@@ -392,12 +456,12 @@ def convert_recording(path: str, handles, out_dir: str, post, name: str = "") ->
 
     try:
         outputs = convert(path, out_dir, edf_opener=lambda p: HandleFile(getattr(handles, p.name)),
-                          progress=progress, name=name)
+                          progress=progress, name=name, edf=write_edf)
     finally:
         log.removeHandler(handler)
     sidecars = lambda o: [o.events, o.events.with_suffix(".json"), o.channels, o.recording]
     return json.dumps([{
-        "edf": o.edf.name, "n_comments": o.n_comments, "n_samples": o.info.n_records * o.info.record_samples,
+        "edf": o.edf.name if o.edf else None, "n_comments": o.n_comments,
         "sidecars": {p.name: p.read_text(encoding="utf-8") for p in sidecars(o)},
     } for o in outputs])
 
