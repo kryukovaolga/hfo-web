@@ -10,6 +10,7 @@
 import { loadPyodide, version as PYODIDE_VERSION } from "__PYODIDE_URL__pyodide.mjs";
 // Pyodide 314.0.7: Python 3.14, numpy 2.4.6, scipy 1.18.0, PyYAML 6.0.3
 
+const PAGE_UPDATED = "The page was updated a moment ago: reload it (Cmd+Shift+R on a Mac, Ctrl+Shift+R on Windows).";
 const SCRATCH_PREFIX = "hfo-scratch-";
 const CONVERT_PREFIX = "hfo-convert-"; // EDF files converted from vendor files, read by all workers
 const EDF_PREFIX = "hfo-edf-";         // EDF copies, moved by the page into the folder the user chose
@@ -28,7 +29,12 @@ async function init({ clean }) {
   if (clean) { await removeOld(CONVERT_PREFIX); await removeOld(EDF_PREFIX); await removeOld(ZIP_PREFIX); }
   py = await loadPyodide({ indexURL: "__PYODIDE_URL__" });
   await py.loadPackage(["numpy", "scipy", "pyyaml"]);
-  const zip = await (await fetch("python.zip", { cache: "no-cache" })).arrayBuffer();
+  // the program of this build (its name carries the build: see build.py); anything else —
+  // a missing file or an error page while the site is being updated — means: reload
+  const res = await fetch("__PYTHON_ZIP__", { cache: "no-cache" });
+  const zip = await res.arrayBuffer();
+  const head = new Uint8Array(zip, 0, Math.min(2, zip.byteLength));
+  if (!res.ok || head[0] !== 0x50 || head[1] !== 0x4b) throw new Error(PAGE_UPDATED);
   py.unpackArchive(zip, "zip");
   api = py.pyimport("hfo_web");
   const v = py.runPython("import numpy, scipy, sys; f'{sys.version.split()[0]}, numpy {numpy.__version__}, scipy {scipy.__version__}'");

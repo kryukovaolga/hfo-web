@@ -4,10 +4,11 @@
     python3 web/build.py --self-host-pyodide   # Pyodide files copied into dist/pyodide/
     python3 web/build.py --serve               # build, then http://localhost:8000
 
-dist/ = static/* + python.zip (src/hfo_detect, src/ephys_*, the browser adapter
+dist/ = static/* + python.<build>.zip (src/hfo_detect, src/ephys_*, the browser adapter
 py/hfo_web.py and the pinned .adicht reader adichtion, from its PyPI wheel checked by SHA-256).
-Placeholders filled in index.html / worker.js: version, build (git commit), source URL,
-Content-Security-Policy, Pyodide location.
+The zip's name carries the build (git commit), so a page and its program never mix two
+versions while GitHub Pages is being updated. Placeholders filled in index.html / worker.js:
+version, build, source URL, Content-Security-Policy, Pyodide location, the zip's name.
 
 --self-host-pyodide downloads the pinned Pyodide release once (cached in web/.pyodide-cache/)
 and checks every file: the core files against the SHA-256 below, the package wheels against
@@ -124,7 +125,9 @@ def _csp(self_hosted: bool) -> str:
 def build(self_host: bool = False, source_url: str = "") -> Path:
     shutil.rmtree(DIST, ignore_errors=True)
     shutil.copytree(WEB / "static", DIST)
-    with zipfile.ZipFile(DIST / "python.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    build_id = _commit()
+    zip_name = f"python.{build_id}.zip"
+    with zipfile.ZipFile(DIST / zip_name, "w", zipfile.ZIP_DEFLATED) as z:
         for pkg in PACKAGES:
             for p in sorted((ROOT / "src" / pkg).glob("*.py")):
                 z.write(p, f"{pkg}/{p.name}")
@@ -139,8 +142,8 @@ def build(self_host: bool = False, source_url: str = "") -> Path:
     version = re.search(r'__version__ = "([^"]+)"', (ROOT / "src" / "hfo_detect" / "__init__.py").read_text()).group(1)
     fill = {
         "index.html": {"__CSP__": _csp(self_host), "__VERSION__": version,
-                       "__BUILD__": _commit(), "__SOURCE__": source_url or "#"},
-        "worker.js": {"__PYODIDE_URL__": "./pyodide/" if self_host else PYODIDE_CDN},
+                       "__BUILD__": build_id, "__SOURCE__": source_url or "#"},
+        "worker.js": {"__PYODIDE_URL__": "./pyodide/" if self_host else PYODIDE_CDN, "__PYTHON_ZIP__": zip_name},
     }
     for name, values in fill.items():
         text = (DIST / name).read_text(encoding="utf-8")

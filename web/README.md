@@ -21,7 +21,7 @@ The page is **the pipeline in the browser**: the same Python functions as `hfo-p
 
 ![EDF copies](../docs/img/web-app-edf.png)
 
-Files: `static/index.html`, `app.js` (the wizard), `static/worker.js` (Web Workers with Pyodide and `python.zip` = the packages of `src/` + `py/hfo_web.py` + the pinned `.adicht` reader `adichtion`), `py/hfo_web.py` (browser adapter: readers without memory map, scratch arrays on the private disk for long recordings, the `pipeline_*` entry points the page calls).
+Files: `static/index.html`, `app.js` (the wizard), `static/worker.js` (Web Workers with Pyodide and `python.<build>.zip` = the packages of `src/` + `py/hfo_web.py` + the pinned `.adicht` reader `adichtion`), `py/hfo_web.py` (browser adapter: readers without memory map, scratch arrays on the private disk for long recordings, the `pipeline_*` entry points the page calls).
 
 Differences from the command line: the `.txt` files say `Data file: /data/…` (the browser does not reveal the real folder) and `config: web app`; no resume of an interrupted run; recordings above 10 M samples per channel are processed in blocks (the command line from 50 M), which can change a printed value in the last digit; a single long recording uses one worker. For a whole archive, use the command line.
 
@@ -32,7 +32,7 @@ python3 web/build.py --serve          # build into web/dist/, serve on http://lo
 python3 web/build.py --self-host-pyodide   # Pyodide files served with the app (checked by SHA-256)
 ```
 
-The page must be served over HTTP (not opened as a `file://` page). `.github/workflows/pages.yml` builds and publishes it on GitHub Pages.
+The page must be served over HTTP (not opened as a `file://` page). `.github/workflows/pages.yml` builds and publishes it on GitHub Pages. The program's zip is named after the build (`python.<commit>.zip`), so while the site is being updated a page never runs with the program of another version; if the zip does not arrive, the page asks to reload.
 
 ## Checks
 
@@ -43,7 +43,7 @@ node test/check.mjs EDF_DIR OUT_DIR [CONFIG.yaml] [--blocks S] [--split N] [--ad
 node test/page.mjs DOWNLOAD_DIR FOLDER [--edf-out] [--max S] [--screenshots DIR] [--url http://127.0.0.1:8001/?workers=2]
 ```
 
-- `check.mjs --pipeline` runs, in Node, what the page runs on a folder (same Pyodide version, same `python.zip`); its files are identical to `hfo-pipeline run DIR -o OUT` with `detect: processing: {max_whole_samples: 10000000}`. Without `--pipeline` it runs the detector on EDF files (compare with HFOApp: `tools/compare.py`).
+- `check.mjs --pipeline` runs, in Node, what the page runs on a folder (same Pyodide version, same `python.<build>.zip`); its files are identical to `hfo-pipeline run DIR -o OUT` with `detect: processing: {max_whole_samples: 10000000}`. Without `--pipeline` it runs the detector on EDF files (compare with HFOApp: `tools/compare.py`).
 - `page.mjs` drives the real page in headless Chrome through the wizard (folder, recordings, HFO criteria, detection, results), saves the `.zip` and, with `--screenshots`, a picture of each step; `--edf-out` then goes through the EDF copies step, saving into a folder of the browser's private disk instead of a chosen folder, and lists it (start Chrome and a local server first, see the file's header). Give it **copies** of the recordings made with `cp -X` (macOS): files carrying the `com.apple.macl` attribute cannot be read by a test browser. Use a fresh browser profile and a time limit.
 
 ## Limits

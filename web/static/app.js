@@ -520,7 +520,12 @@ $("#cancel").onclick = () => {
 function engineStatus(text, busy = false) {
   const e = $("#engine"); label(e, text, busy); e.hidden = !text; e.classList.toggle("error", !busy && !!text);
 }
-function fail(msg) { engineStatus(`The analysis engine could not start: ${msg}. An internet connection is needed the first time.`); }
+function fail(msg) {
+  // a page and its program from two versions (the site was being updated, or a stale cache): reload
+  if (/page was updated|is not a zip file/.test(msg || ""))
+    return engineStatus("The page was updated a moment ago: reload it (Cmd+Shift+R on a Mac, Ctrl+Shift+R on Windows).");
+  engineStatus(`The analysis engine could not start: ${msg}. An internet connection is needed the first time.`);
+}
 
 setForm();
 show("folder");

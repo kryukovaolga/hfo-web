@@ -59,7 +59,7 @@ const cfgPath = resolve(args[2] ?? `${web}/../configs/band-hfo.yaml`);
 const t0 = performance.now();
 const py = await loadPyodide();
 await py.loadPackage(["numpy", "scipy", "pyyaml"], { messageCallback: () => {} });
-py.unpackArchive(new Uint8Array(readFileSync(`${web}/dist/python.zip`)), "zip");
+py.unpackArchive(new Uint8Array(readFileSync(`${web}/dist/${readdirSync(`${web}/dist`).find((f) => /^python\..*\.zip$/.test(f))}`)), "zip");
 const api = py.pyimport("hfo_web");
 console.log(`engine ready in ${((performance.now() - t0) / 1000).toFixed(1)} s:`,
   py.runPython("import sys, numpy, scipy; f'Python {sys.version.split()[0]}, numpy {numpy.__version__}, scipy {scipy.__version__}'"));
