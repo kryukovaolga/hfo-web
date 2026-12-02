@@ -1,4 +1,6 @@
 __pycache__/
 .DS_Store
 web/dist/
+web/node_modules/
 web/.pyodide-cache/
+web/check-out/

@@ -33,7 +33,7 @@ def open_adicht(path: str | Path, in_pieces: Optional[bool] = None) -> Recording
     try:
         from adichtion import AdichtFile
     except ImportError as e:
-        raise ImportError("reading .adicht needs adichtion: pip install 'hfo-port[adicht]'") from e
+        raise ImportError("reading .adicht needs adichtion: pip install 'hifo[adicht]'") from e
     if READ_IN_PIECES if in_pieces is None else in_pieces:
         from .adicht_lazy import LazyAdichtFile as AdichtFile
 

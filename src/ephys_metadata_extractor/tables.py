@@ -1,6 +1,7 @@
-"""BIDS sidecars next to each EDF: events.tsv (+ .json), channels.tsv, recording.json.
+"""The metadata tables of one block: comments.tsv (+ .json, BIDS events columns),
+channels.tsv, recording.json.
 
-Event table columns, shared by every stage (BIDS columns + datetime and source):
+Comment table columns (BIDS events columns + datetime and source):
 onset, duration, datetime, sample, channel, trial_type, source, value.
 """
 
@@ -9,11 +10,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable
 
-from . import __version__
-from .edf_write import TO_UNIT, UNIT, EdfInfo
-from .recording import Block, Recording
+from ephys_file_readers.recording import Block, Recording
+
+from .subject import subject_of
+
+__version__ = "0.2.0"
+UNIT = "mV"                      # physical unit of the tables (and of the EDF files)
+TO_UNIT = {"V": 1e3}
 
 EVENT_COLUMNS = ["onset", "duration", "datetime", "sample", "channel", "trial_type", "source", "value"]
 
@@ -24,8 +29,8 @@ SOURCE_HED = {
     "device": "Instrument-measurement",
 }
 
-GENERATED_BY = {"Name": "eeg_convert", "Version": __version__,
-                "Description": "vendor recording -> EDF per block + BIDS sidecars"}
+GENERATED_BY = {"Name": "ephys_metadata_extractor", "Version": __version__,
+                "Description": "metadata of an original recording, per block, as tables"}
 
 
 def _cell(v) -> str:
@@ -65,12 +70,12 @@ def comment_rows(block: Block) -> list[dict]:
 
 def events_sidecar(source_file: str) -> dict:
     return {
-        "onset": {"Description": "Time of the event from the start of the EDF file", "Units": "s"},
+        "onset": {"Description": "Time of the comment from the start of the block (and of its EDF file)", "Units": "s"},
         "duration": {"Description": "Duration of the event (0 for a comment)", "Units": "s"},
         "datetime": {"LongName": "Local date and time",
                      "Description": "onset as local wall-clock time, ISO 8601 with milliseconds "
                                     "(time-zone offset in the *_recording.json file)"},
-        "sample": {"Description": "Sample index from the start of the EDF file (0-based)"},
+        "sample": {"Description": "Sample index from the start of the block (0-based)"},
         "channel": {"Description": "Channel the event belongs to; n/a = all channels"},
         "trial_type": {"Description": "Event category",
                        "Levels": {"comment": "comment written in the acquisition software"}},
@@ -93,23 +98,20 @@ def channel_columns(block: Block) -> list[str]:
     return CHANNEL_COLUMNS + (["reference"] if any(c.reference for c in block.channels) else [])
 
 
-def channel_rows(block: Block, info: Optional[EdfInfo] = None) -> list[dict]:
+def channel_rows(block: Block) -> list[dict]:
     # type (SEEG / ECOG / EEG) is not in the vendor file: left n/a, to fill in by hand
     return [dict(name=c.label, type=None, units=UNIT, sampling_frequency=f"{block.srate:g}",
                  low_cutoff=c.highpass_hz, high_cutoff=c.lowpass_hz, status="good", reference=c.reference)
             for c in block.channels]
 
 
-def _channels_without_edf(block: Block) -> list[dict]:
-    return [{"Label": c.label, "Unit": UNIT, "LSB": c.lsb * TO_UNIT[c.unit],
-             **({"Source": c.source} if c.source else {})} for c in block.channels]
-
-
-def recording_json(rec: Recording, block: Block, info: Optional[EdfInfo]) -> dict:
-    """info: the EDF written for the block; None when no EDF was written."""
+def recording_json(rec: Recording, block: Block) -> dict:
+    subject = subject_of(rec, block)
     out = {
         "SourceFile": rec.path.name,
         "SourceFormat": rec.format,
+        "Subject": subject.id,
+        "SubjectSource": subject.source,
         **({"Group": block.group} if block.group else {}),
         "Block": block.index,
         "BlocksInSource": sum(b.group == block.group for b in rec.blocks),
@@ -117,22 +119,8 @@ def recording_json(rec: Recording, block: Block, info: Optional[EdfInfo]) -> dic
         "SamplingFrequency": block.srate,
         "Samples": block.n_samples,
         "DurationSeconds": block.n_samples / block.srate,
-        "EDF": None if info is None else {
-            "File": info.path.name,
-            "RecordSamples": info.record_samples,
-            "RecordDuration": info.record_duration,
-            "Records": info.n_records,
-            "PaddingSamples": info.padding,
-            "Note": "EDF stores the start time to the second; RecordingStart is exact",
-        },
-        "Channels": _channels_without_edf(block) if info is None else [
-                     {"Label": s.label, "Unit": UNIT, "LSB": s.lsb,
-                      "DigitalRange": [s.dig_min, s.dig_max], "PhysicalRange": [s.phys_min, s.phys_max],
-                      "DataRange": [s.data_min, s.data_max], "ScaleExact": s.exact,
-                      "ScaleRelativeError": s.relative_error,
-                      **({"Source": c.source} if c.source else {})}
-                     for s, c in zip(info.scales, block.channels)],
-        **({"Note": "No EDF written (pipeline default): the detector reads the original file directly"} if info is None else {}),
+        "Channels": [{"Label": c.label, "Unit": UNIT, "LSB": c.lsb * TO_UNIT[c.unit],
+                      **({"Source": c.source} if c.source else {})} for c in block.channels],
         "GeneratedBy": [GENERATED_BY],
     }
     if block.source:

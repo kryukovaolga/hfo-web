@@ -21,7 +21,7 @@ from typing import BinaryIO, Callable, Optional
 
 import numpy as np
 
-from .recording import Block
+from ephys_file_readers.recording import Block
 
 UNIT = "mV"
 TO_UNIT = {"V": 1e3}

@@ -1,0 +1,13 @@
+{
+  "name": "hfo-port-web",
+  "private": true,
+  "description": "Browser app for hfo-port; Node is used only to test the same Pyodide build headlessly",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "check": "python3 build.py && node test/check.mjs"
+  },
+  "devDependencies": {
+    "pyodide": "314.0.7"
+  }
+}

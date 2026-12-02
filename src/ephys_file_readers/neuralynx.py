@@ -5,7 +5,7 @@ Input: a session folder, a .zip of one, or one .ncs file of it (= its folder). T
 µs, uint32 channel, uint32 sampling rate, uint32 number of valid samples, 512 int16).
 
 - Channels are grouped by the part of their name before the last space ("R1 CA1"
-  -> group "R1", label "CA1"): one group per animal of a multi-animal session.
+  -> group "R1", label "CA1"): one group per subject of a multi-subject session.
   Names without a space form one group.
 - Blocks: a new block starts where the timestamps jump (pause in the recording).
   Records with fewer than 512 valid samples (e.g. the first one of a cut file) count

@@ -4,34 +4,79 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="__CSP__">
-<title>HFO Detector</title>
+<title>hifo</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>HFO Detector</h1>
-  <p class="sub">Automatic HFO detection as in HFOApp: EDF, LabChart or Neuralynx recordings in, HFOApp's two text files out for each frequency band. LabChart and Neuralynx recordings are read directly, with their comments in a table.</p>
-  <p class="local">🔒 Recordings are processed on this computer. They are never uploaded.</p>
-  <p id="fileWarning" class="warn" hidden>This page was opened as a file. Browsers do not allow it to run the analysis that way: open it from its web address instead (for a local copy: <code>python3 web/build.py --serve</code>, then <a href="http://localhost:8000">http://localhost:8000</a>).</p>
-</header>
+<main class="card">
+  <header class="bar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 40 40" width="40" height="40" aria-hidden="true"><rect width="40" height="40" rx="10" fill="#7c3aed"/><path d="M4.00 20.01 L4.20 20.01 L4.40 20.01 L4.60 20.00 L4.80 20.00 L5.00 19.98 L5.20 19.97 L5.40 19.96 L5.60 19.95 L5.80 19.95 L6.00 19.95 L6.20 19.96 L6.40 19.98 L6.60 20.02 L6.80 20.06 L7.00 20.10 L7.20 20.15 L7.40 20.18 L7.60 20.19 L7.80 20.18 L8.00 20.13 L8.20 20.05 L8.40 19.94 L8.60 19.81 L8.80 19.68 L9.00 19.56 L9.20 19.47 L9.40 19.44 L9.60 19.49 L9.80 19.63 L10.00 19.86 L10.20 20.16 L10.40 20.50 L10.60 20.85 L10.80 21.14 L11.00 21.34 L11.20 21.38 L11.40 21.23 L11.60 20.88 L11.80 20.33 L12.00 19.64 L12.20 18.87 L12.40 18.12 L12.60 17.51 L12.80 17.14 L13.00 17.11 L13.20 17.47 L13.40 18.23 L13.60 19.34 L13.80 20.70 L14.00 22.16 L14.20 23.51 L14.40 24.57 L14.60 25.15 L14.80 25.12 L15.00 24.40 L15.20 23.02 L15.40 21.10 L15.60 18.85 L15.80 16.52 L16.00 14.44 L16.20 12.90 L16.40 12.15 L16.60 12.35 L16.80 13.54 L17.00 15.65 L17.20 18.44 L17.40 21.60 L17.60 24.73 L17.80 27.43 L18.00 29.32 L18.20 30.11 L18.40 29.67 L18.60 28.01 L18.80 25.30 L19.00 21.86 L19.20 18.12 L19.40 14.55 L19.60 11.61 L19.80 9.67 L20.00 9.00 L20.20 9.67 L20.40 11.61 L20.60 14.55 L20.80 18.12 L21.00 21.86 L21.20 25.30 L21.40 28.01 L21.60 29.67 L21.80 30.11 L22.00 29.32 L22.20 27.43 L22.40 24.73 L22.60 21.60 L22.80 18.44 L23.00 15.65 L23.20 13.54 L23.40 12.35 L23.60 12.15 L23.80 12.90 L24.00 14.44 L24.20 16.52 L24.40 18.85 L24.60 21.10 L24.80 23.02 L25.00 24.40 L25.20 25.12 L25.40 25.15 L25.60 24.57 L25.80 23.51 L26.00 22.16 L26.20 20.70 L26.40 19.34 L26.60 18.23 L26.80 17.47 L27.00 17.11 L27.20 17.14 L27.40 17.51 L27.60 18.12 L27.80 18.87 L28.00 19.64 L28.20 20.33 L28.40 20.88 L28.60 21.23 L28.80 21.38 L29.00 21.34 L29.20 21.14 L29.40 20.85 L29.60 20.50 L29.80 20.16 L30.00 19.86 L30.20 19.63 L30.40 19.49 L30.60 19.44 L30.80 19.47 L31.00 19.56 L31.20 19.68 L31.40 19.81 L31.60 19.94 L31.80 20.05 L32.00 20.13 L32.20 20.18 L32.40 20.19 L32.60 20.18 L32.80 20.15 L33.00 20.10 L33.20 20.06 L33.40 20.02 L33.60 19.98 L33.80 19.96 L34.00 19.95 L34.20 19.95 L34.40 19.95 L34.60 19.96 L34.80 19.97 L35.00 19.98 L35.20 20.00 L35.40 20.00 L35.60 20.01 L35.80 20.01 L36.00 20.01" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <div><h1>hifo</h1><p class="tagline">HFO analysis of LabChart, Neuralynx and EDF recordings</p></div>
+    </div>
+    <span class="local" title="The files are read by this page on this computer: nothing is sent anywhere.">🔒 files stay on this computer</span>
+  </header>
+  <p id="fileWarning" class="warn" hidden>This page was opened as a file: open it from its web address instead (for a local copy: <code>python3 web/build.py --serve</code>, then <a href="http://localhost:8000">http://localhost:8000</a>).</p>
 
-<main>
-  <section>
-    <h2><span class="n">1</span> Recordings</h2>
-    <label id="drop" class="drop">
-      <input id="pick" type="file" accept=".edf,.EDF,.adicht,.zip,.ncs,.lay" multiple hidden>
-      <strong>Drop recordings here</strong> or <u>choose files</u>: EDF, LabChart <code>.adicht</code>, Neuralynx sessions (the folder, a <code>.zip</code> of it, or its <code>.ncs</code> files, with Persyst <code>.lay</code> comments)
-    </label>
-    <p class="note"><label class="inline"><input id="pickDir" type="file" webkitdirectory hidden><u>Choose a Neuralynx folder…</u></label></p>
-    <table id="files" hidden>
-      <thead><tr><th>File</th><th>Size</th><th>Length</th><th>Channels</th><th>Status</th><th></th></tr></thead>
-      <tbody></tbody>
-    </table>
+  <ol class="stepper" aria-label="Steps">
+    <li data-step="folder"><i></i><b>Input</b><em></em></li>
+    <li data-step="recordings"><i></i><b>Recordings</b><em></em></li>
+    <li data-step="settings"><i></i><b>HFO criteria</b><em></em></li>
+    <li data-step="analysis"><i></i><b>Detection</b><em></em></li>
+    <li data-step="results"><i></i><b>Results</b><em></em></li>
+    <li data-step="edf" class="optional"><i></i><b>EDF copies</b><em>optional</em></li>
+  </ol>
+  <p id="engine" class="engine" role="status" aria-live="polite" hidden></p>
+
+  <section data-panel="folder" class="start">
+    <fieldset class="formats">
+      <legend>Recordings to look for <small>in the folder and its subfolders</small></legend>
+      <label class="inline"><input type="checkbox" name="fmt" value="labchart" checked> <b>LabChart</b> <code>.adicht</code></label>
+      <label class="inline"><input type="checkbox" name="fmt" value="neuralynx" checked> <b>Neuralynx</b> <code>.ncs</code> + Persyst <code>.lay</code> (a session folder, or a <code>.zip</code> of it)</label>
+      <label class="inline"><input type="checkbox" name="fmt" value="edf"> <b>EDF</b> <code>.edf</code></label>
+    </fieldset>
+    <div class="row-center">
+      <button id="choose" class="primary" type="button">Choose a folder…</button>
+      <button id="same" type="button" hidden></button>
+    </div>
+    <input id="pickDir" type="file" webkitdirectory hidden>
+    <p id="fmtNote" class="warn" hidden>Select at least one kind of recording.</p>
   </section>
 
-  <section>
-    <h2><span class="n">2</span> Algorithm and parameters</h2>
-    <form id="cfg" autocomplete="off">
+  <section data-panel="recordings" hidden>
+    <p class="folder">📁 <strong class="chosen"></strong></p>
+    <div class="scroll"><table id="recordings">
+      <thead><tr><th>Recording</th><th>Subject</th><th>Length</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <details id="ignored" hidden><summary></summary><ul></ul></details>
+    <footer class="actions">
+      <button class="back" data-to="folder" type="button">← Back</button>
+      <div class="time"><strong id="estimate"></strong><small id="estimateNote"></small></div>
+      <button id="toSettings" class="primary" type="button" disabled>Next: HFO criteria →</button>
+    </footer>
+  </section>
+
+  <section data-panel="settings" hidden>
+    <p class="note">The defaults are <a href="https://doi.org/10.1523/ENEURO.0509-20.2021" target="_blank" rel="noopener">HFOApp</a>'s Hilbert detector with two bands (HFO 100–250 Hz, pHFO 250–800 Hz). <button id="reset" class="link" type="button">Reset to defaults</button></p>
+        <form id="cfg" autocomplete="off">
+      <fieldset>
+        <legend>Bands <small>one detection run each; untick a band to skip it</small></legend>
+        <div class="scroll">
+          <table id="bands">
+            <thead><tr>
+              <th></th><th>Name</th><th>Low (Hz)</th><th>High (Hz)</th><th>Event type</th>
+              <th data-det="hfoapp_hilbert">Onset (SD)</th><th data-det="hfoapp_hilbert">Inclusion (SD)</th>
+              <th data-det="hfoapp_hilbert">Cycles</th>
+              <th data-det="ripplelab_hilbert">SD threshold</th><th data-det="ripplelab_hilbert">Min duration (ms)</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="hint">Onset: where an event starts and ends. Inclusion: how high its peak must be. Cycles: minimum number of oscillations.</p>
+      </fieldset>
+
       <fieldset>
         <legend>Detector</legend>
         <label>Algorithm
@@ -54,22 +99,6 @@
       </fieldset>
 
       <fieldset>
-        <legend>Bands to analyze <small>each band gives its own two files</small></legend>
-        <div class="scroll">
-          <table id="bands">
-            <thead><tr>
-              <th></th><th>Name</th><th>Low (Hz)</th><th>High (Hz)</th><th>Event type</th>
-              <th data-det="hfoapp_hilbert">Onset (SD)</th><th data-det="hfoapp_hilbert">Inclusion (SD)</th>
-              <th data-det="hfoapp_hilbert">Cycles</th>
-              <th data-det="ripplelab_hilbert">SD threshold</th><th data-det="ripplelab_hilbert">Min duration (ms)</th>
-            </tr></thead>
-            <tbody></tbody>
-          </table>
-        </div>
-        <p class="hint">Onset: where an event starts and ends. Inclusion: how high its peak must be. Cycles: minimum number of oscillations.</p>
-      </fieldset>
-
-      <fieldset>
         <legend><label class="inline"><input name="notch" type="checkbox"> Notch filter</label></legend>
         <label>Frequency (Hz)<input name="notch_freq" type="number" step="any"></label>
         <label>Bandwidth (Hz)<input name="notch_bw" type="number" step="any"></label>
@@ -80,34 +109,77 @@
 
       <fieldset>
         <legend>Channels</legend>
-        <div id="channels" class="channels"><em>All channels. Add a recording to choose.</em></div>
+        <div id="channels" class="channels"><em>All channels.</em></div>
       </fieldset>
 
     </form>
+
+
+    <footer class="actions">
+      <button class="back" data-to="recordings" type="button">← Back</button>
+      <div class="time"><strong id="estimate2"></strong><small>estimated on this computer</small></div>
+      <button id="go" class="primary" type="button">Start detection</button>
+    </footer>
   </section>
 
-  <section>
-    <h2><span class="n">3</span> Output</h2>
-    <div class="row">
-      <span>Save to: <strong id="outName">Downloads folder</strong></span>
-      <button id="outPick" type="button">Choose folder…</button>
-    </div>
-    <p id="outNote" class="note" hidden>This browser cannot write into a chosen folder: the files go to the Downloads folder. Use Chrome or Edge to choose a folder.</p>
-    <label class="inline"><input id="saveEdf" type="checkbox"> Also save an EDF of each LabChart / Neuralynx recording (large: about 0.03 GB per hour and channel at 4 kHz; not needed for the analysis, which reads the original). The comments, channel and recording tables are always saved.</label>
-    <div class="row">
-      <button id="start" class="primary" type="button" disabled>Start</button>
-      <button id="cancel" type="button" hidden>Cancel</button>
-      <span id="overall"></span>
-    </div>
-    <p id="engine" class="note">Preparing the analysis engine… (the first time it downloads about 40 MB, then it is kept by the browser)</p>
-    <pre id="log" aria-live="polite"></pre>
+  <section data-panel="analysis" hidden>
+    <div class="scroll"><table id="progress">
+      <thead><tr><th>Recording</th><th>Subject</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <footer class="actions">
+      <div class="time left"><strong id="working">Detecting HFOs…</strong><small id="workingNote"></small></div>
+      <button id="cancel" type="button">Cancel</button>
+    </footer>
   </section>
+
+  <section data-panel="results" hidden>
+    <div class="done">
+      <div><strong id="doneTitle"></strong><small id="doneNote"></small></div>
+      <button id="download" type="button">Download again</button>
+    </div>
+    <p class="note">Look at the events on the traces: open a recording and its <code>.txt</code> files in <a href="https://blog.giugliano.info/EDFviewer/" target="_blank" rel="noopener">EDF Viewer ↗</a>.</p>
+    <div class="scroll"><table id="results">
+      <thead></thead>
+      <tbody></tbody>
+    </table></div>
+    <footer class="actions">
+      <button class="back" data-to="settings" type="button">← Change criteria</button>
+      <span class="spacer"></span>
+      <button id="again" type="button">Choose another folder</button>
+      <button id="toEdf" type="button">Next: EDF copies (optional) →</button>
+    </footer>
+    <details id="logBox" class="log"><summary>Run log</summary><pre id="log"></pre></details>
+  </section>
+
+  <section data-panel="edf" hidden>
+    <p>An EDF copy of each recording: lossless, one file per block (and subject), readable by any EDF viewer or analysis tool.
+      They are as large as the recordings — <strong id="edfSize"></strong> — so they are saved into a folder you choose, with the same subfolders as the results
+      (choose the folder where you unzipped them to have each EDF next to its tables).</p>
+    <p id="edfNoFolder" class="warn" hidden>Saving into a folder needs Chrome or Edge.</p>
+    <p id="edfHint" class="note">The browser does not allow saving directly into Desktop, Downloads or Documents: choose a folder <em>inside</em> them (the window has a “New Folder” button).</p>
+    <div class="scroll"><table id="edfTable">
+      <thead><tr><th>Recording</th><th>Subject</th><th class="num">Size</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <footer class="actions">
+      <button class="back" data-to="results" type="button">← Results</button>
+      <div class="time"><strong id="edfState"></strong><small id="edfNote"></small></div>
+      <button id="saveEdf" class="primary" type="button">Choose a folder and save…</button>
+    </footer>
+  </section>
+
 </main>
 
-<footer>
+<footer class="page">
   <p>Work in progress — a research tool, not a medical device: automatic detections must be reviewed by a person.</p>
-  <p>__GUIDE_LINK__<a href="__SOURCE__" target="_blank" rel="noopener">Source code</a> (GPL-3.0) ·
-     hfo-port __VERSION__, build __BUILD__</p>
+  <p>Detection algorithm: HFOApp's Hilbert detector, ported to Python — Zhou et al., <i>eNeuro</i> 2021
+     (<a href="https://doi.org/10.1523/ENEURO.0509-20.2021" target="_blank" rel="noopener">article</a>) ·
+     <a href="https://github.com/zelanolab/hfoapp" target="_blank" rel="noopener">HFOApp (MATLAB)</a></p>
+  <p>Viewer for the recordings and the <code>.txt</code> event files: <a href="https://blog.giugliano.info/EDFviewer/" target="_blank" rel="noopener">EDF Viewer</a>
+     (<a href="https://github.com/mgiugliano/EDFviewer" target="_blank" rel="noopener">source</a>)</p>
+  <p><a href="__SOURCE__" target="_blank" rel="noopener">Source code</a> (GPL-3.0) ·
+     hifo __VERSION__, build __BUILD__</p>
   <p id="versions"></p>
 </footer>
 <script src="app.js"></script>

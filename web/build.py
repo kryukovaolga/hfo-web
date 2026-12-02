@@ -4,10 +4,9 @@
     python3 web/build.py --self-host-pyodide   # Pyodide files copied into dist/pyodide/
     python3 web/build.py --serve               # build, then http://localhost:8000
 
-dist/ = static/* + hfo_port.zip (src/hfo_port, src/eeg_convert, the browser adapter
-py/hfo_web.py and the pinned .adicht reader adichtion, from its PyPI wheel checked by SHA-256)
-+ user-guide.pdf (from docs/, if present, with a link in the page). Placeholders filled in
-index.html / worker.js: version, build (git commit), source URL, guide link,
+dist/ = static/* + python.zip (src/hfo_detect, src/ephys_*, the browser adapter
+py/hfo_web.py and the pinned .adicht reader adichtion, from its PyPI wheel checked by SHA-256).
+Placeholders filled in index.html / worker.js: version, build (git commit), source URL,
 Content-Security-Policy, Pyodide location.
 
 --self-host-pyodide downloads the pinned Pyodide release once (cached in web/.pyodide-cache/)
@@ -33,9 +32,7 @@ from pathlib import Path
 
 WEB = Path(__file__).resolve().parent
 ROOT = WEB.parent
-SRC = ROOT / "src" / "hfo_port"
-CONVERT = ROOT / "src" / "eeg_convert"
-GUIDE = ROOT / "docs" / "user-guide.pdf"
+PACKAGES = ["hfo_detect", "ephys_file_readers", "ephys_metadata_extractor", "ephys_edf_writer", "hfo_pipeline"]  # in src/
 DIST = WEB / "dist"
 CACHE = WEB / ".pyodide-cache"
 
@@ -127,27 +124,22 @@ def _csp(self_hosted: bool) -> str:
 def build(self_host: bool = False, source_url: str = "") -> Path:
     shutil.rmtree(DIST, ignore_errors=True)
     shutil.copytree(WEB / "static", DIST)
-    with zipfile.ZipFile(DIST / "hfo_port.zip", "w", zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(SRC.glob("*.py")):
-            z.write(p, f"hfo_port/{p.name}")
-        for p in sorted(CONVERT.glob("*.py")):
-            z.write(p, f"eeg_convert/{p.name}")
+    with zipfile.ZipFile(DIST / "python.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        for pkg in PACKAGES:
+            for p in sorted((ROOT / "src" / pkg).glob("*.py")):
+                z.write(p, f"{pkg}/{p.name}")
         z.write(WEB / "py" / "hfo_web.py", "hfo_web.py")
         with zipfile.ZipFile(_fetch(*ADICHTION_WHEEL[::2], ADICHTION_WHEEL[1])) as wheel:
             for name in wheel.namelist():
                 if not name.startswith("adichtion/ui/"):
                     z.writestr(name, wheel.read(name))
-    if GUIDE.exists():
-        shutil.copy2(GUIDE, DIST / "user-guide.pdf")
     if self_host:
         self_host_pyodide(DIST / "pyodide")
 
-    version = re.search(r'__version__ = "([^"]+)"', (SRC / "__init__.py").read_text()).group(1)
+    version = re.search(r'__version__ = "([^"]+)"', (ROOT / "src" / "hfo_detect" / "__init__.py").read_text()).group(1)
     fill = {
         "index.html": {"__CSP__": _csp(self_host), "__VERSION__": version,
-                       "__BUILD__": _commit(), "__SOURCE__": source_url or "#",
-                       "__GUIDE_LINK__": ('<a href="user-guide.pdf" target="_blank" rel="noopener">'
-                                          'User guide (PDF)</a> · ') if GUIDE.exists() else ""},
+                       "__BUILD__": _commit(), "__SOURCE__": source_url or "#"},
         "worker.js": {"__PYODIDE_URL__": "./pyodide/" if self_host else PYODIDE_CDN},
     }
     for name, values in fill.items():

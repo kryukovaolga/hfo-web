@@ -2,7 +2,7 @@
 
 - an EDF file (EdfReader), as HFOApp does;
 - the blocks of an original LabChart / Neuralynx recording, read directly through
-  eeg_convert's readers, without writing an EDF (BlockSource).
+  ephys_file_readers, without writing an EDF (BlockSource).
 
 Both give the same interface to pipeline.run: a `header` (labels, srate, n_samples,
 start, path, n_channels) and read_channel / read_range returning float64 physical values
@@ -52,7 +52,7 @@ class SourceHeader:
     srate: float
     n_samples: int
     start: dt.datetime              # exact, to the microsecond
-    note: str = ""                  # which part of the original: animal, block
+    note: str = ""                  # which part of the original: subject, block
 
     @property
     def n_channels(self) -> int:
@@ -60,7 +60,7 @@ class SourceHeader:
 
 
 class BlockSource:
-    """One block of an original recording (eeg_convert.recording.Block), read directly."""
+    """One block of an original recording (ephys_file_readers.recording.Block), read directly."""
 
     def __init__(self, block, path: Path, note: str = ""):
         self._block = block
@@ -111,7 +111,7 @@ class BlockSource:
 
 
 def _note(rec, block) -> str:
-    parts = [f"animal {block.group}"] if block.group else []
+    parts = [f"subject {block.group}"] if block.group else []
     if sum(b.group == block.group for b in rec.blocks) > 1:
         parts.append(f"block {block.index}")
     return ", ".join(parts)
@@ -119,14 +119,14 @@ def _note(rec, block) -> str:
 
 @contextmanager
 def open_sources(path: str | Path, fmt: str = "auto") -> Iterator[list[tuple[str, object]]]:
-    """[(output stem, reader)] for one input: one item for an EDF, one per block (and animal)
+    """[(output stem, reader)] for one input: one item for an EDF, one per block (and subject)
     for an original recording. The readers stay open inside the `with`."""
     path = Path(path)
     if path.is_file() and path.suffix.lower() in EDF_SUFFIXES:
         with EdfReader(path) as r:
             yield [(path.stem, r)]
         return
-    from eeg_convert.convert import open_recording      # only needed for vendor formats
+    from ephys_file_readers import open_recording       # only needed for vendor formats
     with open_recording(path, fmt) as rec:
         yield [(rec.stem(b), BlockSource(b, rec.path, _note(rec, b))) for b in rec.blocks]
 

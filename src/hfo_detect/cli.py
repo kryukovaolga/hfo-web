@@ -1,4 +1,4 @@
-"""Command line: hfo-port RECORDING [-c config.yaml ...] [-o out_dir] [--strict-hfoapp]
+"""Command line: hfo-detect RECORDING [-c config.yaml ...] [-o out_dir] [--strict-hfoapp]
 
 RECORDING: an EDF file, a LabChart .adicht, or a Neuralynx session (folder, .zip, or one of
 its .ncs files); originals are read directly, no EDF is written.
@@ -16,7 +16,7 @@ from . import __version__, config, pipeline, source, writer
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="hfo-port", description=__doc__,
+    ap = argparse.ArgumentParser(prog="hfo-detect", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("recording", help="EDF, .adicht, Neuralynx folder / .zip / .ncs")
     ap.add_argument("-c", "--config", action="append",

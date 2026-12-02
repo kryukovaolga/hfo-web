@@ -4,7 +4,7 @@ A recording is a list of blocks: continuous pieces with their own start time
 (LabChart blocks; Neuralynx segments between pauses). All channels of a block
 share one sampling rate and are stored as integer counts with a fixed scale,
 so they can be written to EDF without loss. A block may belong to a group of
-channels recorded together but analyzed apart (Neuralynx: one animal).
+channels recorded together but analyzed apart (Neuralynx: one subject).
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class Block:
     comments: list[Comment] = field(default_factory=list)
     # read(channel index, start sample, stop sample) -> integer counts
     read: Callable[[int, int, int], np.ndarray] = None
-    group: str = ""                 # e.g. the animal of a multi-animal Neuralynx session
+    group: str = ""                 # e.g. the subject of a multi-subject Neuralynx session
     source: dict = field(default_factory=dict)   # format-specific details (recording.json)
 
 

@@ -41,7 +41,7 @@ class Workspace:
     store_factory = None
 
     def __init__(self, tmp_dir: str | Path | None = None):
-        self.path = Path(tempfile.mkdtemp(prefix="hfo-port-", dir=tmp_dir))
+        self.path = Path(tempfile.mkdtemp(prefix="hfo-detect-", dir=tmp_dir))
         self._arrays: list = []
 
     def array(self, name: str, n: int):

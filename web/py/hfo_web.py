@@ -1,15 +1,15 @@
-"""Browser adapter for hfo_port (runs inside Pyodide, in a Web Worker).
+"""Browser adapter for hfo_detect (runs inside Pyodide, in a Web Worker).
 
-The validated package src/hfo_port is used as is. Browser-specific parts:
+The validated package src/hfo_detect is used as is. Browser-specific parts:
 - WebEdfReader: np.memmap cannot map a browser File, so the same records are read with
   seek/read (same int16 samples, same float64 scaling -> same numbers);
 - scratch storage for block processing: instead of memory-mapped temporary files, the
   full-length arrays go to the browser's private disk (OPFS) through sync access handles
-  opened by worker.js, wrapped by hfo_port.scratch.ScratchArray (same float64 bytes);
+  opened by worker.js, wrapped by hfo_detect.scratch.ScratchArray (same float64 bytes);
 - progress messages for the page;
 - vendor recordings (LabChart .adicht; Neuralynx .ncs folder or .zip, with Persyst .lay
-  comments): analyzed directly from the original (hfo_port.source.BlockSource, one block /
-  animal at a time: `block` >= 0 below); src/eeg_convert writes their
+  comments): analyzed directly from the original (hfo_detect.source.BlockSource, one block /
+  subject at a time: `block` >= 0 below); src/ephys_metadata_extractor writes their
   comment / channel / recording tables, and the EDF files only when the user asks for them
   (to the browser's private disk, HandleFile).
 - several bands at once: each channel is read once for all of them (pipeline.run_bands,
@@ -31,8 +31,8 @@ import yaml
 
 from contextlib import contextmanager
 
-from hfo_port import __version__, blocked, config, pipeline, source, writer
-from hfo_port.edf import EdfReader, read_header
+from hfo_detect import __version__, blocked, config, pipeline, source, writer
+from hfo_detect.edf import EdfReader, read_header
 
 CHUNK_BYTES = 32 << 20  # raw bytes read at a time
 
@@ -135,13 +135,13 @@ class WebBlockSource(source.BlockSource):
 
 @contextmanager
 def _source(path: str, block: int = -1):
-    """block < 0: the EDF at path; else block number `block` (0-based, all animals in the
+    """block < 0: the EDF at path; else block number `block` (0-based, all subjects in the
     order of inspect_recording) of the vendor recording at path, read directly."""
     if block < 0:
         with WebEdfReader(path) as r:
             yield r
         return
-    from eeg_convert.convert import open_recording
+    from ephys_file_readers import open_recording
     with open_recording(path) as rec:
         b = rec.blocks[block]
         yield WebBlockSource(b, rec.path, source._note(rec, b))
@@ -155,7 +155,7 @@ def _header(path: str, block: int = -1):
 
 
 class HandleStore:
-    """Byte store (see hfo_port.scratch) on an OPFS FileSystemSyncAccessHandle, or any JS
+    """Byte store (see hfo_detect.scratch) on an OPFS FileSystemSyncAccessHandle, or any JS
     object with the same read/write/truncate/flush methods (the Node test uses files)."""
 
     def __init__(self, handle, nbytes: int):
@@ -218,7 +218,7 @@ def inspect(path: str) -> str:
 
 
 def config_from_yaml(text: str) -> str:
-    """Parse and validate a YAML config with hfo_port.config; return it as a dict."""
+    """Parse and validate a YAML config with hfo_detect.config; return it as a dict."""
     cfg = config.from_dict(yaml.safe_load(text) or {}, source="<yaml>")
     return json.dumps(_form(cfg))
 
@@ -291,7 +291,7 @@ def run_channels(path: str, cfg_json: str, labels_json: str, post, scratch=None,
 def write_results(path: str, cfg_json: str, strict: bool, out_dir: str, parts: list,
                   processing_json: str | None = None, block: int = -1) -> str:
     """Merge the run_channels() outputs of one file (one band) and write HFOApp's two files."""
-    from hfo_port.detectors import Events
+    from hfo_detect.detectors import Events
     cfg = _config(cfg_json, processing_json)
     h = _header(path, block)
     labels, _ = pipeline._labels(h.labels, cfg.duplicate_labels)
@@ -324,7 +324,7 @@ def _run(path, cfg_json, post, scratch, processing_json, block=-1):
     one config (returns its RunResult) or a JSON array of configs (returns a list)."""
     global _progress
     handler = _Relay(post)
-    log = logging.getLogger("hfo_port")
+    log = logging.getLogger("hfo_detect")
     log.addHandler(handler)
     log.setLevel(logging.INFO)
     # JS null arrives as pyodide.ffi.jsnull, not None (no private disk: scratch in memory)
@@ -364,12 +364,12 @@ def run(path: str, cfg_json: str, strict: bool, out_dir: str, post, scratch=None
 # ---- vendor recordings: convert first, then each EDF goes through the usual path.
 # .adicht files are read in pieces: mmap would copy them whole into WebAssembly memory (4 GB max).
 
-import eeg_convert.adicht
+import ephys_file_readers.adicht
 
-eeg_convert.adicht.READ_IN_PIECES = True
+ephys_file_readers.adicht.READ_IN_PIECES = True
 
 class HandleFile:
-    """Writable, seekable binary file on a sync access handle (eeg_convert.edf_write)."""
+    """Writable, seekable binary file on a sync access handle (ephys_edf_writer.writer)."""
 
     def __init__(self, handle):
         from js import Object  # Pyodide only
@@ -389,13 +389,22 @@ class HandleFile:
         return len(data)
 
     def seek(self, offset: int, whence: int = 0) -> int:
-        if whence != 0:
-            raise ValueError("only absolute seeks")
-        self.pos = offset
-        return offset
+        self.pos = offset + (0, self.pos, int(self.handle.getSize()))[whence]
+        return self.pos
 
     def tell(self) -> int:
         return self.pos
+
+    def seekable(self) -> bool:
+        return True
+
+    def truncate(self, size: int | None = None) -> int:
+        size = self.pos if size is None else size
+        self.handle.truncate(size)
+        return size
+
+    def flush(self) -> None:
+        self.handle.flush()
 
     def close(self) -> None:
         self.handle.flush()
@@ -422,7 +431,7 @@ def _name(rec, name: str) -> str:
 
 def inspect_recording(path: str, name: str = "") -> str:
     """Blocks (EDF files to be) of a vendor recording (.adicht, Neuralynx folder or .zip)."""
-    from eeg_convert.convert import open_recording
+    from ephys_file_readers import open_recording
     try:
         with open_recording(path) as rec:
             rec.name = _name(rec, name)
@@ -441,11 +450,13 @@ def convert_recording(path: str, handles, out_dir: str, post, name: str = "") ->
     """Tables of a vendor recording (sidecars to out_dir, the in-memory FS, returned as
     text) and, when handles is a JS object {edf name: sync access handle}, its EDF files.
     handles null: no EDF (the analysis reads the original)."""
-    write_edf = handles is not None and type(handles).__name__ != "JsNull"
-    from eeg_convert.convert import convert
+    want_edf = handles is not None and type(handles).__name__ != "JsNull"
+    from ephys_edf_writer import write_edf
+    from ephys_metadata_extractor import extract
     handler = _Relay(post)
-    log = logging.getLogger("eeg_convert")
-    log.addHandler(handler)
+    logs = [logging.getLogger(n) for n in ("ephys_file_readers", "ephys_metadata_extractor", "ephys_edf_writer")]
+    for lg in logs:
+        lg.addHandler(handler)
     last = [0.0]
 
     def progress(block, fraction):
@@ -455,15 +466,183 @@ def convert_recording(path: str, handles, out_dir: str, post, name: str = "") ->
             post(json.dumps({"convert": {"block": block, "fraction": fraction}}))
 
     try:
-        outputs = convert(path, out_dir, edf_opener=lambda p: HandleFile(getattr(handles, p.name)),
-                          progress=progress, name=name, edf=write_edf)
+        tables = extract(path, out_dir, name=name)
+        edfs = (write_edf(path, out_dir, name=name, edf_opener=lambda p: HandleFile(getattr(handles, p.name)),
+                          progress=progress) if want_edf else [])
     finally:
-        log.removeHandler(handler)
-    sidecars = lambda o: [o.events, o.events.with_suffix(".json"), o.channels, o.recording]
+        for lg in logs:
+            lg.removeHandler(handler)
     return json.dumps([{
-        "edf": o.edf.name if o.edf else None, "n_comments": o.n_comments,
-        "sidecars": {p.name: p.read_text(encoding="utf-8") for p in sidecars(o)},
-    } for o in outputs])
+        "edf": edfs[k].edf.name if edfs else None, "n_comments": t.n_comments,
+        "sidecars": {p.name: p.read_text(encoding="utf-8") for p in t.files},
+    } for k, t in enumerate(tables)])
+
+
+# ---- the pipeline in the browser (hfo_pipeline): the folder the user chose is mounted at
+# IN_ROOT (worker.js), results go to OUT_ROOT (memory) and are handed to the page, which
+# writes them into the chosen folder or a .zip. Same functions as `hfo-pipeline run`.
+
+IN_ROOT, OUT_ROOT, FINAL_ROOT = "/data", "/results", "/final"
+
+# the browser readers (no memory map; no count cache in WebAssembly memory; progress hooks)
+source.BlockSource = WebBlockSource
+source.EdfReader = WebEdfReader
+
+
+def pipeline_discover(formats_json: str) -> str:
+    """Recordings and ignored files of the mounted folder; formats_json: the kinds selected
+    in the page (["labchart", "neuralynx", "edf"])."""
+    from hfo_pipeline.discover import discover
+    items = discover(IN_ROOT, formats=set(json.loads(formats_json)))
+    return json.dumps([{"path": str(i.path.relative_to(IN_ROOT)), "kind": i.kind, "reason": i.reason}
+                       for i in items])
+
+
+def _item(path: str, kind: str):
+    from hfo_pipeline.discover import Item
+    return Item(Path(IN_ROOT) / path, kind)
+
+
+def pipeline_check(path: str, kind: str) -> str:
+    """Dry run of one recording: its blocks (subject, start, length, channels, comments)."""
+    from hfo_pipeline.process import describe
+    try:
+        return json.dumps({"path": path, "blocks": describe(_item(path, kind))})
+    except Exception as e:                              # unreadable: reported, the check goes on
+        return json.dumps({"path": path, "error": f"{type(e).__name__}: {e}"})
+
+
+def pipeline_edf_names(path: str) -> str:
+    """Names of the EDF copies the pipeline's EDF step will write for a recording (one per
+    block and subject), so that the worker can open their files beforehand."""
+    return json.dumps([b["edf"] for b in json.loads(inspect_recording(str(Path(IN_ROOT) / path)))["blocks"]])
+
+
+def pipeline_process(path: str, kind: str, settings_json: str, post, scratch=None) -> str:
+    """Process one recording (hfo_pipeline.process) into OUT_ROOT; return its log and all the
+    files written (text), then free them. post(message JSON): steps and channels done."""
+    import shutil
+    from hfo_pipeline import settings as settings_mod
+    from hfo_pipeline.process import output_folder, process
+    st = settings_mod.from_dict(json.loads(settings_json), source="web app")
+    handler = _Relay(post)
+    lg = logging.getLogger("hfo_detect")
+    lg.addHandler(handler)
+    lg.setLevel(logging.INFO)
+    if scratch is not None and type(scratch).__name__ != "JsNull":
+        blocked.Workspace.store_factory = staticmethod(
+            lambda name, nbytes: HandleStore(getattr(scratch, name), nbytes))
+    item = _item(path, kind)
+    try:
+        log = process(item, Path(IN_ROOT), Path(OUT_ROOT), st,
+                      notify=lambda label, text: post(json.dumps({"step": text, "recording": path})))
+    finally:
+        blocked.Workspace.store_factory = None
+        lg.removeHandler(handler)
+    folder = output_folder(item, Path(IN_ROOT), Path(OUT_ROOT))
+    files = [{"path": str(f.relative_to(OUT_ROOT)), "text": f.read_text(encoding="utf-8")}
+             for f in sorted(folder.rglob("*")) if f.is_file()]
+    shutil.rmtree(folder, ignore_errors=True)
+    return json.dumps({"log": log, "files": files})
+
+
+def pipeline_finish(items_json: str, logs_json: str, settings_json: str, progress_json: str, started: str,
+                    input_name: str = "input") -> str:
+    """The run's files (the same functions as the command line): _log.jsonl (run_start, the
+    progress lines the page collected, one result and one item per file, run_end) and
+    _report.tsv, from the recordings' logs. logs_json: {input path: {"path": the log's path in
+    the results, "text": its lines}}."""
+    import shutil
+    from hfo_pipeline import run as run_mod
+    from hfo_pipeline import settings as settings_mod
+    from hfo_pipeline.discover import Item
+    from hfo_pipeline.process import append_line
+    import datetime as dt
+    from hfo_pipeline.report import LOG_SUFFIX, read_recording_log, run_prefix, write_report
+    shutil.rmtree(FINAL_ROOT, ignore_errors=True)
+    out = Path(FINAL_ROOT)
+    out.mkdir(parents=True)
+    st = settings_mod.from_dict(json.loads(settings_json), source="web app")
+    prefix = run_prefix(input_name, dt.datetime.fromisoformat(started.replace("Z", "+00:00")).astimezone())
+    run_log = out / f"{prefix}{LOG_SUFFIX}"
+
+    def log(line_type, /, **fields):
+        append_line(run_log, {"type": line_type, "time": fields.pop("time", None) or run_mod._now(), **fields})
+
+    items = [Item(Path(IN_ROOT) / i["path"], i["kind"], i["reason"]) for i in json.loads(items_json)]
+    n_rec = sum(i.is_recording for i in items)
+    log("run_start", time=started, input="(folder chosen in the browser)", input_name=input_name,
+        output="(hfo-results.zip)", dry_run=False,
+        settings={"source": "web app", "fingerprint": st.fingerprint(), "values": st.values},
+        versions={"hfo_detect": __version__, "browser": True}, recordings=n_rec, others=len(items) - n_rec)
+    for line in json.loads(progress_json):
+        log(line.pop("type", "progress"), **line)
+    rows = {i.path: {"status": "ignored", "reason": i.reason} for i in items if not i.is_recording}
+    for k, (path, f) in enumerate(json.loads(logs_json).items(), 1):
+        target = out / f["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f["text"], encoding="utf-8")
+        rec = read_recording_log(target)
+        rec["output"] = str(target.parent)
+        rows[Path(IN_ROOT) / path] = run_mod.row(rec)
+        r = rec["run"]
+        log("result", recording=path, n=k, of=n_rec, status=r["status"], seconds=r["seconds"],
+            warnings=r["warnings"], error=r["error"], traceback=r["traceback"])
+    counts = run_mod.write_items(items, rows, Path(IN_ROOT), out, log)
+    report = write_report(out, prefix)
+    log("run_end", counts=counts, report=report.name)
+    files = {p.name: p.read_text(encoding="utf-8") for p in (run_log, report)}
+    return json.dumps({"counts": counts, "files": files})
+
+
+def pipeline_edf(path: str, kind: str, handles, post) -> str:
+    """EDF copies of one recording (the pipeline's EDF step, ephys_edf_writer), written through
+    handles {edf name: sync access handle} (the browser's private disk); returns the folder
+    they belong to, relative to the results (the same tree as the tables)."""
+    from ephys_edf_writer import write_edf
+    from hfo_pipeline.process import output_folder
+    item = _item(path, kind)
+    folder = output_folder(item, Path(IN_ROOT), Path(OUT_ROOT))
+    last = [0.0]
+
+    def progress(block, fraction):
+        now = time.monotonic()
+        if now - last[0] > 0.5 or fraction >= 1:
+            last[0] = now
+            post(json.dumps({"edf": {"block": block, "fraction": fraction}}))
+
+    handler = _Relay(post)
+    lg = logging.getLogger("ephys_edf_writer")
+    lg.addHandler(handler)
+    try:
+        outs = write_edf(item.path, folder, edf_opener=lambda p: HandleFile(getattr(handles, p.name)), progress=progress)
+    finally:
+        lg.removeHandler(handler)
+    return json.dumps({"folder": str(folder.relative_to(OUT_ROOT)), "files": [o.edf.name for o in outs]})
+
+
+# ---- the results .zip, built one recording at a time on the browser's private disk (the
+# texts of a large run do not fit in memory); the page downloads the file from there.
+_ZIP = None
+
+
+def zip_start(handle) -> None:
+    import zipfile
+    global _ZIP
+    _ZIP = zipfile.ZipFile(HandleFile(handle), "w", zipfile.ZIP_DEFLATED)
+
+
+def zip_add(files_json: str) -> None:
+    """{path: text} appended to the open .zip."""
+    for path, text in json.loads(files_json).items():
+        _ZIP.writestr(path, text)
+
+
+def zip_finish() -> None:
+    global _ZIP
+    _ZIP.close()
+    _ZIP = None
+
 
 
 VERSION = __version__

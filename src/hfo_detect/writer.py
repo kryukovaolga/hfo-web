@@ -31,7 +31,7 @@ def output_paths(edf_path: str | Path, out_dir: str | Path | None = None, cfg=No
                  stem: str | None = None) -> tuple[Path, Path]:
     """HFOApp's names HFOEvents_<stem>.txt / ..._summary.txt; when the config has a band
     name (cfg.name), the web app's names <stem>_<name>_<lo>-<hi>Hz_events.txt / _summary.txt.
-    stem: instead of the input file's (one block / animal of an original recording)."""
+    stem: instead of the input file's (one block / subject of an original recording)."""
     edf_path = Path(edf_path)
     out_dir = Path(out_dir) if out_dir else edf_path.parent
     stem = stem or edf_path.stem
@@ -76,7 +76,7 @@ def header_lines(res: RunResult, strict: bool) -> list[str]:
     ]
     if not strict:
         params = yaml.safe_dump(as_dict(res.config), sort_keys=False, default_flow_style=None).splitlines()
-        block = [f"# Parameters used (hfo-port {__version__}, config: {res.config.source})"]
+        block = [f"# Parameters used (hfo_detect {__version__}, config: {res.config.source})"]
         block += [f"#   {p}" for p in params]
         lines += block
         # +2: the dashed separator and the column header line

@@ -1,9 +1,6 @@
-// Page logic: file list, parameter form <-> config dict (same keys as the YAML config of
-// hfo-port), output folder, run queue. All computation happens in worker.js; the channels
-// of a file are shared among several workers (one Python each) to use more CPU cores.
-// Vendor recordings (LabChart .adicht; Neuralynx sessions: a folder, a .zip, or the .ncs
-// files with Persyst .lay comments) are converted first (one EDF per animal and block, on
-// the browser's private disk), then each EDF is analyzed like a recording added by hand.
+// Page logic: the pipeline in the browser, as a wizard — folder, recordings (found and their
+// headers read, nothing analyzed), HFO detection settings, analysis (each recording in a worker:
+// hfo_pipeline tables + detection), results (one .zip with the same files as `hfo-pipeline run`).
 
 const $ = (s) => document.querySelector(s);
 const form = $("#cfg");
@@ -52,7 +49,7 @@ async function useEngines(k) {
   return engines.slice(0, k);
 }
 
-// ---- default settings (config dict, same keys as the YAML configuration of hfo-port) ----
+// ---- default settings (config dict, same keys as the YAML configuration of hfo-detect) ----
 // Common settings, then one row per band; each enabled band is a separate analysis with its
 // own two output files. Not in the form, always used: duplicate channel names as HFOApp
 // (only the first is analyzed), HFOApp's header values, header with the parameters used.
@@ -139,12 +136,6 @@ function getConfigs() {
   return bands;
 }
 
-// Output names: <recording>_<band name>_<low>-<high>Hz_events.txt / _summary.txt
-function outputNames(name, band) {
-  const stem = `${name.replace(/\.[^.]*$/, "")}_${band.name}_${band.freq[0]}-${band.freq[1]}Hz`;
-  return { events: `${stem}_events.txt`, summary: `${stem}_summary.txt` };
-}
-
 function syncForm() {
   const det = f("detector").value;
   form.querySelectorAll("[data-det]").forEach((el) => (el.hidden = el.dataset.det !== det));
@@ -153,27 +144,20 @@ function syncForm() {
 }
 form.addEventListener("change", syncForm);
 
-// ---- channels ---------------------------------------------------------------------------
+
+// ---- channels (labels found in the recordings) ----------------------------------------------
 function allLabels() {
   const seen = [];
-  for (const it of items) for (const l of it.info?.labels ?? []) if (!seen.includes(l)) seen.push(l);
+  for (const c of Object.values(checks)) for (const b of c.blocks ?? []) for (const l of b.channels) if (!seen.includes(l)) seen.push(l);
   return seen;
 }
 function renderChannels() {
-  const labels = allLabels();
-  const box = $("#channels");
-  if (!labels.length) {
-    box.innerHTML = channelChoice === "all" ? "<em>All channels. Add a recording to choose.</em>"
-      : `<em>From config: ${channelChoice.join(", ")}</em>`;
-    return;
-  }
+  const labels = allLabels(), box = $("#channels");
+  if (!labels.length) { box.innerHTML = "<em>All channels.</em>"; return; }
   const chosen = channelChoice === "all" ? labels : channelChoice;
   box.innerHTML = "";
-  const all = el("label", {}, [el("input", { type: "checkbox", id: "chAll" }), "all"]);
-  box.append(all);
-  for (const l of labels) {
-    box.append(el("label", {}, [el("input", { type: "checkbox", value: l, checked: chosen.includes(l) }), l]));
-  }
+  box.append(el("label", {}, [el("input", { type: "checkbox", id: "chAll" }), "all"]));
+  for (const l of labels) box.append(el("label", {}, [el("input", { type: "checkbox", value: l, checked: chosen.includes(l) }), l]));
   const boxes = () => [...box.querySelectorAll("input[value]")];
   const syncAll = () => ($("#chAll").checked = boxes().every((b) => b.checked));
   $("#chAll").addEventListener("change", (e) => boxes().forEach((b) => (b.checked = e.target.checked)));
@@ -188,360 +172,362 @@ function readChannels() {
   return on.length === boxes.length ? "all" : on;
 }
 
-// ---- files ------------------------------------------------------------------------------
-const items = []; // {file, info, row, status}
-function el(tag, props = {}, children = []) {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...children);
-  return e;
-}
+// ---- helpers --------------------------------------------------------------------------------
+// Waiting states show a spinner and say what is happening (a disabled button alone does not).
+const spinner = () => el("span", { className: "spinner", ariaHidden: "true" });
+function label(node, text, busy = false) { node.replaceChildren(...(busy ? [spinner()] : []), text); }
+function el(tag, props = {}, children = []) { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; }
 const size = (b) => (b > 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${(b / 1e6).toFixed(1)} MB`);
-const hms = (s) => {
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h ? `${h} h ${m} min` : `${m} min ${Math.round(s % 60)} s`;
-};
-const ext = (name) => (name.match(/\.[^.]*$/)?.[0] ?? "").toLowerCase();
-const SESSION_FILES = [".ncs", ".lay"]; // Neuralynx channels + Persyst layout (comments)
-const FORMATS = { adicht: "LabChart", neuralynx: "Neuralynx" };
-
-// Files dropped or chosen -> inputs: an EDF, a .adicht or a .zip on its own; the .ncs/.lay
-// files of one folder together (folder: the folder name, "" for files chosen one by one).
-function inputsFrom(entries) {
-  const out = [], sessions = new Map();
-  for (const { file, folder } of entries) {
-    const e = ext(file.name);
-    if ([".edf", ".adicht", ".zip"].includes(e)) out.push({ files: [file], folder: "", kind: e === ".edf" ? "edf" : "vendor" });
-    else if (SESSION_FILES.includes(e)) {
-      if (!sessions.has(folder)) sessions.set(folder, { files: [], folder, kind: "vendor" });
-      sessions.get(folder).files.push(file);
-    }
-  }
-  return [...out, ...[...sessions.values()].filter((s) => s.files.some((f) => ext(f.name) === ".ncs"))];
-}
-
-async function addInputs(entries) {
-  for (const input of inputsFrom(entries)) {
-    const label = input.files.length === 1 ? input.files[0].name : `${input.folder || "Neuralynx files"} (${input.files.length} files)`;
-    if (items.some((i) => i.label === label)) continue;
-    const it = { ...input, label, file: input.kind === "edf" ? input.files[0] : null, info: null };
-    it.status = el("td", { textContent: "reading…" });
-    const rm = el("button", { type: "button", textContent: "✕", title: "Remove" });
-    it.row = el("tr", {}, [el("td", { textContent: label }),
-      el("td", { textContent: size(input.files.reduce((s, f) => s + f.size, 0)) }), el("td"), el("td"), it.status, el("td", {}, [rm])]);
-    rm.onclick = () => { items.splice(items.indexOf(it), 1); it.row.remove(); refresh(); };
-    items.push(it);
-    $("#files tbody").append(it.row);
-    $("#files").hidden = false;
-    try {
-      it.info = it.kind === "edf" ? await call("inspect", { file: it.file })
-        : vendorInfo(await call("inspectRecording", { files: it.files, folder: it.folder }));
-      it.row.children[2].textContent = hms(it.info.duration_s);
-      it.row.children[3].textContent = `${it.info.labels.length} · ${it.info.srate ?? "?"} Hz`;
-      setStatus(it, it.info.problem ? `cannot process: ${it.info.problem}` : it.info.note ?? "ready",
-        it.info.problem ? "err" : "");
-    } catch (e) {
-      setStatus(it, `not a readable recording: ${e.message}`, "err");
-    }
-    refresh();
-  }
-}
-function setStatus(it, text, cls = "") { it.status.textContent = text; it.status.className = cls; }
-
-// What the list shows for a vendor recording: its blocks (per animal) become separate EDF
-// files when it runs. Length: of the longest group; channels: all labels.
-function vendorInfo(v) {
-  const b = v.blocks, groups = [...new Set(b.map((x) => x.group))];
-  const length = (g) => b.filter((x) => x.group === g).reduce((s, x) => s + x.duration_s, 0);
-  const info = { vendor: v, labels: [...new Set(b.flatMap((x) => x.labels))], srate: b[0]?.srate, problem: v.problem,
-    duration_s: Math.max(0, ...groups.map(length)) };
-  const parts = [FORMATS[v.format] ?? v.format];
-  if (groups.length > 1) parts.push(`${groups.length} animals (${groups.join(", ")})`);
-  if (b.length > groups.length) parts.push(`${b.length} blocks`);
-  parts.push(`${b.reduce((s, x) => s + x.n_comments, 0) / Math.max(1, groups.length)} comments`);
-  info.note = `ready · ${parts.join(", ")} → ${b.length} EDF file${b.length > 1 ? "s" : ""}`;
-  return info;
-}
-
-// Drag and drop: files and whole folders (one level of subfolders is enough for a session).
-async function droppedEntries(dt) {
-  const roots = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
-  if (!roots.length) return [...dt.files].map((file) => ({ file, folder: "" }));
-  const out = [];
-  const fileOf = (entry) => new Promise((ok, ko) => entry.file(ok, ko));
-  const children = async (dir) => {
-    const reader = dir.createReader(), all = [];
-    for (let batch; (batch = await new Promise((ok, ko) => reader.readEntries(ok, ko))).length;) all.push(...batch);
-    return all;
-  };
-  const walk = async (entry, folder) => {
-    if (entry.isFile) out.push({ file: await fileOf(entry), folder });
-    else for (const child of await children(entry)) await walk(child, entry.name);
-  };
-  for (const r of roots) await walk(r, "");
-  return out;
-}
-
-const pick = $("#pick"), pickDir = $("#pickDir"), drop = $("#drop");
-pick.onchange = () => { addInputs([...pick.files].map((file) => ({ file, folder: "" }))); pick.value = ""; };
-pickDir.onchange = () => {
-  addInputs([...pickDir.files].map((file) => ({ file, folder: file.webkitRelativePath.split("/").slice(-2, -1)[0] ?? "" })));
-  pickDir.value = "";
-};
-drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
-drop.ondragleave = () => drop.classList.remove("over");
-drop.ondrop = async (e) => { e.preventDefault(); drop.classList.remove("over"); addInputs(await droppedEntries(e.dataTransfer)); };
-
-// ---- output -----------------------------------------------------------------------------
-let outDir = null;
-const canPickDir = "showDirectoryPicker" in window;
-if (!canPickDir) { $("#outPick").hidden = true; $("#outNote").hidden = false; }
-$("#outPick").onclick = async () => {
-  try {
-    outDir = await window.showDirectoryPicker({ mode: "readwrite", id: "hfo-out" });
-    $("#outName").textContent = outDir.name;
-  } catch { /* cancelled */ }
-};
-
-async function exists(dir, name) {
-  try { await dir.getFileHandle(name); return true; } catch { return false; }
-}
-// data: text, or a Blob / File (a converted EDF, streamed from the private disk)
-async function saveFile(name, data) {
-  if (outDir) {
-    const h = await outDir.getFileHandle(name, { create: true });
-    const w = await h.createWritable();
-    await w.write(data);
-    await w.close();
-    return;
-  }
-  const blob = data instanceof Blob ? data : new Blob([data], { type: "text/plain" });
-  const a = el("a", { href: URL.createObjectURL(blob), download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-}
-
-async function convertedFile(dirName, name) {
-  const root = await navigator.storage.getDirectory();
-  return (await (await root.getDirectoryHandle(dirName)).getFileHandle(name)).getFile();
-}
-async function removeConverted(dirName) {
-  try { await (await navigator.storage.getDirectory()).removeEntry(dirName, { recursive: true }); } catch { /* gone */ }
-}
-
-// ---- run --------------------------------------------------------------------------------
+const hms = (s) => { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h ${m} min` : m ? `${m} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`; };
+const mmss = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
+const KINDS = { labchart: "LabChart", neuralynx: "Neuralynx", edf: "EDF" };
 const logBox = $("#log");
-function log(line) { logBox.textContent += `${line}\n`; logBox.scrollTop = logBox.scrollHeight; }
+function log(line) { logBox.textContent += `${line}\n`; }
 
-const startBtn = $("#start"), cancelBtn = $("#cancel"), overall = $("#overall");
-let ready = false, running = false, cancelled = false;
-function refresh() {
-  renderChannels();
-  const todo = items.filter((i) => i.info && !i.info.problem).length;
-  startBtn.disabled = !ready || running || !todo;
-  startBtn.textContent = running ? "Running…" : todo ? `Start (${todo} file${todo === 1 ? "" : "s"})` : "Start";
-  cancelBtn.hidden = !running;
+// ---- wizard -----------------------------------------------------------------------------------
+const STEPS = ["folder", "recordings", "settings", "analysis", "results", "edf"];
+const stepText = { edf: "optional" };
+function show(step) {
+  for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== step;
+  const k = STEPS.indexOf(step);
+  STEPS.forEach((s, i) => {
+    const li = document.querySelector(`.stepper li[data-step="${s}"]`);
+    li.dataset.state = i < k ? "done" : i === k ? "current" : "";
+    li.querySelector("em").textContent = i <= k || s === "edf" ? (stepText[s] ?? "") : "";
+  });
+  refresh();
 }
+function note(step, text) { stepText[step] = text; const li = document.querySelector(`.stepper li[data-step="${step}"] em`); if (li) li.textContent = text; }
+for (const b of document.querySelectorAll(".back")) b.onclick = () => show(b.dataset.to);
 
-cancelBtn.onclick = () => {
-  if (!confirm("Stop the analysis? The file being processed will have no results.")) return;
-  cancelled = true;
-  engines.forEach((e) => e.stop());
-  ready = false; refresh();
-  engineStatus("Restarting the analysis engine…");
-  startEngines().then(() => { ready = true; refresh(); engineStatus(""); }).catch((e) => fail(e.message));
-};
-
-const mmss = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`
-  : s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
-
-// How many workers for one file: CPU cores, memory and, for long recordings, temporary disk.
-// - up to 10 M samples per channel a channel is processed in memory: ~180 bytes per sample;
-// - above, block processing: ~2 GB of memory per worker (measured: 3 workers on a 24 h,
-//   4 kHz file took 5.9 GB) and 16 bytes per sample of disk (32 with notch), freed after
-//   each channel.
-// Memory budget: 60% of navigator.deviceMemory (GB, rounded by the browser; Chrome 157
-// reports 16 on a 16 GB Mac; browsers without it are treated as 8 GB) → 16 GB: 3 workers
-// for 6 channels, 8 GB: 2.
-const WHOLE_MAX = 10_000_000;
-const MAX_WORKERS = Number(new URLSearchParams(location.search).get("workers")) || 4; // ?workers=1 for tests
-// The result is the fewest workers that need the same number of rounds (channels / workers,
-// rounded up): with 6 channels and room for 4, 3 workers take 2 rounds like 4 would, with
-// less memory and disk.
-async function workersFor(it, nChannels, notch) {
-  const cap = await workerCap(it, nChannels, notch);
-  const rounds = Math.ceil(nChannels / cap);
-  return Math.ceil(nChannels / rounds);
-}
-async function workerCap(it, nChannels, notch) {
-  const n = it.info.n_samples;
-  let k = Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1, nChannels));
-  if (n <= WHOLE_MAX) {
-    const budget = (navigator.deviceMemory || 8) * 0.4e9;
-    return Math.max(1, Math.min(k, Math.floor(budget / (180 * n))));
+// ---- 1 · folder -------------------------------------------------------------------------------
+let tree = [], items = [], checks = {}, folderName = "", channelHours = 0;
+let ready = false, running = false, cancelled = false, reading = false;
+async function readDir(dir, prefix = "", out = []) {          // File System Access API (Chrome, Edge)
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === "file") out.push({ path: prefix + name, file: await h.getFile() });
+    else await readDir(h, `${prefix}${name}/`, out);
   }
-  const budget = (navigator.deviceMemory || 8) * 0.6e9;
-  k = Math.max(1, Math.min(k, Math.floor(budget / 2e9)));
-  if (!navigator.storage?.estimate) return k;
-  const need = await call("scratchBytes", { n, notch });
-  const { quota = 0, usage = 0 } = await navigator.storage.estimate();
-  const fit = Math.floor((quota - usage) / need);
-  if (fit < 1) throw new Error(`not enough disk space: needs ${size(need)} of temporary space, the browser allows ${size(quota - usage)}`);
-  return Math.min(k, fit);
-}
-
-// One target (an EDF {file}, or a block of a vendor recording {files, folder, block}) with
-// info.n_samples: plan the channels, give them out one at a time to the workers (each
-// channel with all bands, read once), merge per band. Returns one result per band.
-async function analyze(it, target, bands, strict, onProgress) {
-  const cfgs = bands.map((b) => b.cfg), cfg = cfgs[0];
-  const labels = await call("plan", { target, cfg });
-  const k = await workersFor(it, labels.length, cfg.notch.enabled);
-  const pool = await useEngines(k);
-  log(`    ${labels.length} channels, ${k} worker${k > 1 ? "s" : ""}`);
-  const frac = Object.fromEntries(labels.map((l) => [l, 0]));
-  const seen = new Set();
-  const onLog = (m) => {
-    if (m.progress) { frac[m.progress.channel] = m.progress.fraction; return onProgress(frac); }
-    const line = `    ${m.level === "INFO" ? "" : m.level + " "}${m.msg}`;
-    if (!seen.has(line)) { seen.add(line); log(line); }
-  };
-  const queue = [...labels], parts = cfgs.map(() => []);
-  await Promise.all(pool.map(async (engine) => {
-    while (queue.length && !cancelled) {
-      const label = queue.shift();
-      const perBand = await engine.call("runChannels", { target, cfgs, labels: [label] }, onLog);
-      perBand.forEach((part, b) => parts[b].push(part));
-      frac[label] = 1; onProgress(frac);
-    }
-  }));
-  if (cancelled) throw new Error("cancelled");
-  const out = [];
-  for (const [b, c] of cfgs.entries()) out.push(await call("writeResults", { target, cfg: c, strict, parts: parts[b] }));
   return out;
 }
-
-// Files written for one input: for a vendor recording, the converted EDF (if kept) and its
-// tables per block, then the event files of every block and band.
-function plannedNames(it, bands) {
-  const edfs = it.info.vendor ? it.info.vendor.blocks.map((b) => b.edf) : [it.file.name];
-  const names = [];
-  for (const edf of edfs) {
-    const stem = edf.replace(/\.edf$/i, "");
-    if (it.info.vendor) {
-      if ($("#saveEdf").checked) names.push(edf);
-      names.push(...["events.tsv", "events.json", "channels.tsv", "recording.json"].map((x) => `${stem}_${x}`));
-    }
-    for (const band of bands) { const n = outputNames(edf, band); names.push(n.events, n.summary); }
-  }
-  return names;
+$("#choose").onclick = async () => {
+  if (!("showDirectoryPicker" in window)) return $("#pickDir").click();
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: "hfo-in", mode: "read" }); } catch { return; /* cancelled */ }
+  reading = true; refresh();
+  try { setTree(await readDir(dir), dir.name); }
+  catch (e) { alert(`The folder cannot be read: ${e.message}`); }
+  finally { reading = false; refresh(); }
+};
+$("#pickDir").onchange = (e) => {
+  const files = [...e.target.files];
+  setTree(files.map((file) => ({ path: file.webkitRelativePath.split("/").slice(1).join("/"), file })),
+    files[0]?.webkitRelativePath.split("/")[0] ?? "");
+  e.target.value = "";
+};
+const formats = () => [...document.querySelectorAll('input[name="fmt"]:checked')].map((c) => c.value);
+for (const c of document.querySelectorAll('input[name="fmt"]')) c.addEventListener("change", refresh);
+$("#same").onclick = () => { items = []; checks = {}; show("recordings"); preview(); };
+function setTree(entries, name) {
+  tree = entries.filter((e) => e.path); folderName = name; items = []; checks = {}; stepText.edf = "optional";
+  if (!tree.length) return show("folder");
+  document.querySelectorAll(".chosen").forEach((c) => (c.textContent = `${folderName} — ${tree.length} files, ${size(tree.reduce((s, e) => s + e.file.size, 0))}`));
+  note("folder", folderName);
+  show("recordings");
+  preview();
+}
+async function mountAll(pool) {
+  const entries = tree.map(({ path, file }) => ({ path, file }));
+  await Promise.all(pool.map((e) => e.call("mountTree", { entries })));
 }
 
-// All bands on one target ({target, info, name}: an EDF, or a block of a vendor recording
-// named as its EDF would be); label prefixes the status for the blocks of a vendor recording.
-async function runBands(it, one, bands, strict, t, label = "") {
-  log(`  ${label}${bands.map((b) => `${b.name} (${b.freq[0]}–${b.freq[1]} Hz)`).join(", ")}`);
-  const results = await analyze(one, one.target, bands, strict, (frac) => {
-    const v = Object.values(frac), all = v.reduce((x, y) => x + y, 0) / v.length;
-    const secs = (performance.now() - t) / 1000;
-    const eta = all > 0.02 ? ` · about ${mmss(secs * (1 - all) / all)} left` : "";
-    setStatus(it, `${label}${Math.floor(all * 100)}%${eta}`);
-    overall.textContent = `${one.name}: ${Math.floor(all * 100)}%${eta}`;
-  });
-  const counts = [];
-  for (const [b, band] of bands.entries()) {
-    const res = results[b], names = outputNames(one.name, band);
-    await saveFile(names.events, res.events);
-    await saveFile(names.summary, res.summary);
-    log(`    ${band.name}: ${res.n_events} events in ${res.n_channels} channels → ${names.events}, ${names.summary}`);
-    counts.push(`${label}${band.name} ${res.n_events}`);
-  }
-  return counts;
+// ---- 2 · recordings (found, headers read, nothing analyzed) -------------------------------------
+const SECONDS_PER_CHANNEL_HOUR_AND_BAND = 7;
+function setStatus(td, text, cls = "", fraction = null) {
+  td.className = `status ${cls}`;
+  const busy = cls === "busy";
+  td.replaceChildren(el("span", {}, [...(busy ? [spinner()] : []), text]));
+  if (fraction !== null) td.append(el("span", { className: "progress" }, [el("span", { style: `width:${Math.round(fraction * 100)}%` })]));
 }
-
-// Vendor recording: save its tables (and, if asked, the EDF of each animal and block,
-// converted on the private disk), then analyze each block directly from the original.
-async function runVendor(it, bands, strict, t) {
-  const withEdf = $("#saveEdf").checked;
-  setStatus(it, withEdf ? "converting…" : "reading comments…");
-  const blocks = it.info.vendor.blocks, names = blocks.map((b) => b.edf);
-  const conv = await call("convertRecording", { files: it.files, folder: it.folder, name: it.info.vendor.name, names: withEdf ? names : null }, (m) => {
-    if (m.convert) {
-      const pct = Math.floor(m.convert.fraction * 100);
-      const which = names.length > 1 ? ` ${names[m.convert.block - 1]}` : "";
-      setStatus(it, `converting${which}: ${pct}%`);
-      overall.textContent = `${it.label}: converting${which} ${pct}%`;
-    } else if (m.msg) log(`    ${m.level === "INFO" ? "" : m.level + " "}${m.msg}`);
-  });
+function nameCell(it) { return el("td", {}, [el("span", { textContent: it.path || folderName }), el("small", { textContent: it.meta ?? KINDS[it.kind] })]); }
+function subjectsOf(c) { return [...new Set((c?.blocks ?? []).map((b) => b.subject))]; }
+async function preview() {
+  if (!ready) return;                                   // started again when the engine is ready
+  running = true; refresh();
+  $("#recordings tbody").replaceChildren(); $("#ignored").hidden = true;
+  label($("#estimate"), "Looking for recordings…", true); $("#estimateNote").textContent = "";
   try {
-    log(`  ${withEdf ? "converted" : "tables"} in ${mmss((performance.now() - t) / 1000)}: ` +
-        blocks.map((b, k) => `${b.edf.replace(/\.edf$/i, "")} (${conv.blocks[k].n_comments} comments)`).join(", "));
-    for (const b of conv.blocks) {
-      for (const [name, text] of Object.entries(b.sidecars)) await saveFile(name, text);
-      if (withEdf) await saveFile(b.edf, await convertedFile(conv.dir, b.edf));
+    await mountAll([engines[0]]);
+    items = await call("discover", { formats: formats() });
+    const recs = items.filter((i) => i.kind), skipped = items.filter((i) => !i.kind);
+    for (const it of recs) {
+      it.status = el("td", { className: "status" });
+      it.cells = [el("td"), el("td")];
+      it.tr = el("tr", {}, [nameCell(it), ...it.cells, it.status]);
+      setStatus(it.status, "waiting", "wait");
     }
-  } finally {
-    if (conv.dir) await removeConverted(conv.dir);
-  }
-  const counts = [];
-  for (const [k, b] of blocks.entries()) {
-    if (cancelled) throw new Error("cancelled");
-    const target = { files: it.files, folder: it.folder, block: k };
-    counts.push(...await runBands(it, { target, info: { n_samples: b.n_samples }, name: b.edf }, bands, strict, t,
-      blocks.length > 1 ? `${b.edf.replace(/\.edf$/i, "")}: ` : ""));
-  }
-  return counts;
+    $("#recordings tbody").replaceChildren(...recs.map((it) => it.tr));
+    $("#ignored").hidden = !skipped.length;
+    $("#ignored summary").textContent = `${skipped.length} other file${skipped.length === 1 ? "" : "s"} skipped (why)`;
+    $("#ignored ul").replaceChildren(...skipped.map((i) => el("li", { textContent: `${i.path} — ${i.reason}` })));
+    channelHours = 0;
+    let k = 0;
+    for (const it of recs) {
+      $("#estimateNote").textContent = `reading recording ${++k} of ${recs.length}`;
+      setStatus(it.status, "reading the header…", "busy");
+      const c = checks[it.path] = await call("check", { path: it.path, kind: it.kind });
+      if (c.error) { setStatus(it.status, `cannot be read: ${c.error}`, "err"); continue; }
+      const subjects = subjectsOf(c);
+      const chans = [...new Set(c.blocks.map((b) => b.channels.length))].join("/");
+      const comm = c.blocks.reduce((t, b) => t + b.n_comments, 0) / subjects.length;
+      it.meta = `${KINDS[it.kind]} · ${chans} channels · ${comm} comment${comm === 1 ? "" : "s"}`;
+      it.tr.firstChild.replaceWith(nameCell(it));
+      it.cells[0].textContent = subjects.join(", ");
+      it.cells[1].textContent = hms(Math.max(...subjects.map((s) => c.blocks.filter((b) => b.subject === s).reduce((t, b) => t + b.duration_s, 0))));
+      setStatus(it.status, "ready", "ok");
+      for (const b of c.blocks) channelHours += b.duration_s / 3600 * b.channels.length;
+    }
+    const n = recs.filter((it) => !checks[it.path]?.error).length;
+    note("recordings", `${n} found` + (skipped.length ? `, ${skipped.length} skipped` : ""));
+    $("#estimate").textContent = n ? `${n} recording${n === 1 ? "" : "s"}` : "No recordings";
+    $("#estimateNote").textContent = n ? `detection ${estimate()} on this computer` : "in this folder";
+    renderChannels();
+  } catch (e) {
+    $("#estimate").textContent = "Cannot read the folder"; $("#estimateNote").textContent = e.message;
+  } finally { running = false; refresh(); }
+}
+function readable() { return items.filter((i) => i.kind && !checks[i.path]?.error); }
+function estimate() {
+  let bands = 2;
+  try { bands = getConfigs().length; } catch { /* form being edited */ }
+  const t = channelHours * bands * SECONDS_PER_CHANNEL_HOUR_AND_BAND / workerCount(readable().length);
+  return t < 60 ? "< 1 min" : `≈ ${mmss(t)}`;
 }
 
-startBtn.onclick = async () => {
-  let bands;
-  try { bands = getConfigs(); } catch (e) { return alert(e.message); }
-  const strict = false;
-  const todo = items.filter((i) => i.info && !i.info.problem);
-  if (outDir) {
-    const clash = [];
-    for (const it of todo) for (const n of plannedNames(it, bands)) if (await exists(outDir, n)) clash.push(n);
-    if (clash.length && !confirm(`These files already exist in “${outDir.name}” and will be replaced:\n\n${clash.join("\n")}`)) return;
-  }
+// ---- 3 · settings -------------------------------------------------------------------------------
+$("#toSettings").onclick = () => { $("#estimate2").textContent = estimate(); show("settings"); };
+form.addEventListener("input", () => { $("#estimate2").textContent = estimate(); });
+$("#reset").onclick = () => { channelChoice = "all"; setForm(); renderChannels(); $("#estimate2").textContent = estimate(); };
+
+// ---- 4 · analysis -------------------------------------------------------------------------------
+const MAX_WORKERS = Number(new URLSearchParams(location.search).get("workers")) || 4;
+function workerCount(n) {
+  const memory = Math.max(1, Math.floor((navigator.deviceMemory || 8) * 0.6 / 2));
+  return Math.max(1, Math.min(MAX_WORKERS, (navigator.hardwareConcurrency || 2) - 1, Math.max(1, n), memory));
+}
+function settingsFromForm() {
+  const bands = getConfigs();
+  return { bands, values: { inputs: { edf: formats().includes("edf") }, steps: { metadata: true, edf: false, detect: true },
+    detect: { bands: bands.map((b) => ({ name: b.name, ...b.cfg })), processing: { max_whole_samples: 10_000_000 } } } };
+}
+
+// The results .zip is written by the first worker onto the browser's private disk, one
+// recording at a time (a large run gives GBs of text: it must not stay in memory), and
+// downloaded from there.
+let zipDir = null, zipName = "hifo_results.zip";    // hifo_<input folder>_<date>_<time>_results.zip
+async function download() {
+  if (!zipDir) return;
+  const root = await navigator.storage.getDirectory();
+  const file = await (await (await root.getDirectoryHandle(zipDir)).getFileHandle("hfo-results.zip")).getFile();
+  const a = el("a", { href: URL.createObjectURL(file), download: zipName });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+$("#download").onclick = download;
+
+$("#go").onclick = async () => {
+  let st;
+  try { st = settingsFromForm(); } catch (e) { return alert(e.message); }
+  const recs = readable();
+  note("settings", st.bands.map((b) => b.name).join(", "));
+  show("analysis");
+  label($("#working"), "Starting the detection…", true); $("#workingNote").textContent = "";
   running = true; cancelled = false; refresh();
+  logBox.textContent = ""; zipDir = null;
   const lock = await navigator.wakeLock?.request("screen").catch(() => null);
-  const t0 = performance.now();
-  let done = 0;
-  for (const it of todo) {
-    if (cancelled) { setStatus(it, "cancelled"); continue; }
-    setStatus(it, "starting…");
-    log(`▶ ${it.label}`);
-    const t = performance.now();
-    try {
-      const counts = it.info.vendor ? await runVendor(it, bands, strict, t)
-        : await runBands(it, { target: { file: it.file }, info: it.info, name: it.file.name }, bands, strict, t);
-      setStatus(it, `✓ ${counts.join(", ")} events`, "ok");
-      log(`  done in ${mmss((performance.now() - t) / 1000)}`);
-      done++;
-    } catch (e) {
-      setStatus(it, cancelled ? "cancelled" : `error: ${e.message}`, cancelled ? "" : "err");
-      log(cancelled ? "  cancelled" : `  ERROR ${e.message}`);
-    }
-  }
-  log(`Done: ${done}/${todo.length} files in ${mmss((performance.now() - t0) / 1000)}` +
-      (outDir ? ` (saved in “${outDir.name}”)` : " (saved in Downloads)"));
-  overall.textContent = "";
-  lock?.release();
-  running = false; refresh();
+  const t0 = performance.now(), started = new Date().toISOString(), progress = [], logs = {};
+  for (const it of recs) { it.pstatus = el("td", { className: "status" }); setStatus(it.pstatus, "in queue", "wait"); it.log = null; }
+  $("#progress tbody").replaceChildren(...recs.map((it) => el("tr", {}, [nameCell(it), el("td", { textContent: subjectsOf(checks[it.path]).join(", ") }), it.pstatus])));
+  try {
+    const want = workerCount(recs.length);
+    if (engines.length < want) $("#workingNote").textContent = `preparing ${want} parallel workers (a few seconds)`;
+    const pool = await useEngines(want);
+    await call("zipStart");
+    let zipping = Promise.resolve();                         // appends in order, by the first worker
+    const addToZip = (files) => (zipping = zipping.then(() => call("zipAdd", { files })));
+    label($("#working"), "Detecting HFOs…", true);
+    await mountAll(pool);
+    $("#workingNote").textContent = `${recs.length} recording${recs.length === 1 ? "" : "s"}, ${pool.length} at a time · about ${estimate().replace("≈ ", "")}`;
+    const queue = [...recs];
+    let done = 0;
+    note("analysis", `0/${recs.length}`);
+    await Promise.all(pool.map(async (engine) => {
+      while (queue.length && !cancelled) {
+        const it = queue.shift();
+        const channels = (checks[it.path]?.blocks ?? []).reduce((t, b) => t + b.channels.length, 0) * st.bands.length || 1;
+        let k = 0;
+        setStatus(it.pstatus, "reading the recording…", "busy", 0);
+        const r = await engine.call("process", { path: it.path, kind: it.kind, settings: st.values }, (m) => {
+          if (m.step) progress.push({ type: "progress", time: new Date().toISOString(), recording: m.recording, text: m.step });
+          if (m.step === "detect started") setStatus(it.pstatus, "detecting HFOs…", "busy", 0);
+          else if (/: \d+ events$/.test(m.msg ?? "")) { const fr = Math.min(0.99, ++k / channels); setStatus(it.pstatus, `detecting HFOs… ${Math.floor(fr * 100)}%`, "busy", fr); }
+        });
+        const files = {};
+        for (const f of r.files) files[f.path] = f.text;
+        addToZip(files);
+        it.log = r.log;
+        logs[it.path] = r.files.find((f) => f.path.endsWith("_log.jsonl"));
+        const run = r.log.run, ok = run.status === "processed";
+        setStatus(it.pstatus, ok ? "✓ done" : `✗ ${run.error}`, ok ? "ok" : "err");
+        log(`${ok ? "✓" : "✗"} ${it.path} (${run.seconds} s)${ok ? "" : ": " + run.error}`);
+        for (const w of run.warnings ?? []) log(`    ${w}`);
+        ++done;
+        note("analysis", `${done}/${recs.length}`);
+      }
+    }));
+    if (cancelled) throw new Error("cancelled");
+    label($("#working"), "Writing the result tables and the .zip…", true);
+    const fin = await call("finish", { items: items.map(({ path, kind, reason }) => ({ path, kind, reason })),
+      logs, settings: st.values, progress, started, inputName: folderName });
+    addToZip(fin.files);
+    await zipping;
+    zipDir = await call("zipFinish");
+    const reportName = Object.keys(fin.files).find((f) => f.endsWith("_report.tsv"));
+    zipName = "hifo_" + reportName.replace(/_report\.tsv$/, "_results.zip");    // the run's name, and which program made it
+    showResults(recs, st, fin.counts, (performance.now() - t0) / 1000, reportName);
+    download();
+  } catch (e) {
+    $("#working").textContent = cancelled ? "Cancelled" : "Stopped";
+    $("#workingNote").textContent = cancelled ? "" : e.message;
+    log(cancelled ? "Cancelled." : `ERROR ${e.message}`);
+  } finally { lock?.release(); running = false; refresh(); }
 };
 
-// ---- start ------------------------------------------------------------------------------
-function engineStatus(text) { const e = $("#engine"); e.textContent = text; e.hidden = !text; }
-function fail(msg) {
-  engineStatus(`The analysis engine could not start: ${msg}. An internet connection is needed the first time.`);
+// ---- 5 · results -------------------------------------------------------------------------------
+function showResults(recs, st, counts, secs, reportName) {
+  const ok = counts.processed ?? 0, failed = counts.failed ?? 0, skipped = counts.ignored ?? 0;
+  $("#doneTitle").textContent = `${ok} recording${ok === 1 ? "" : "s"} analyzed` + (failed ? `, ${failed} failed` : "");
+  $("#doneNote").textContent = `in ${mmss(secs)}` + (skipped ? ` · ${skipped} other file${skipped === 1 ? "" : "s"} skipped` : "") +
+    ` · ${zipName} downloaded: start with ${reportName}`;
+  const bands = st.bands.map((b) => b.name);
+  $("#results thead").replaceChildren(el("tr", {}, [el("th", { textContent: "Recording" }), el("th", { textContent: "Subject" }),
+    ...bands.map((b) => el("th", { className: "num", textContent: `${b} events` })), el("th", { textContent: "Status" })]));
+  const rows = [];
+  for (const it of recs) {
+    const lg = it.log, okRec = lg?.run.status === "processed";
+    const blocks = okRec ? lg.blocks : [{ subject: subjectsOf(checks[it.path]).join(", ") }];
+    blocks.forEach((b, i) => rows.push(el("tr", {}, [
+      i === 0 ? nameCell(it) : el("td"),
+      el("td", { textContent: b.subject }),
+      ...bands.map((n) => el("td", { className: "num", textContent: okRec ? (b.hfo?.[n]?.events ?? 0) : "" })),
+      el("td", { className: `status ${okRec ? "ok" : "err"}`, textContent: okRec ? "✓" : `✗ ${lg?.run.error ?? "not run"}` })])));
+  }
+  $("#results tbody").replaceChildren(...rows);
+  note("results", "downloaded (.zip)");
+  show("results");
 }
+$("#again").onclick = () => setTree([], "");
+
+// ---- 6 · EDF copies (optional) -------------------------------------------------------------------
+// As large as the recordings: written by the workers onto the private disk, then streamed into
+// a folder the user chooses (File System Access API: Chrome, Edge), with the results' subfolders.
+const canWriteFolder = "showDirectoryPicker" in window;
+const gb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`);
+const edfBytes = (c) => (c?.blocks ?? []).reduce((t, b) => t + b.duration_s * (b.sampling_frequency ?? 0) * b.channels.length * 2, 0);
+const edfItems = () => readable().filter((it) => it.kind !== "edf");          // an EDF input needs no copy
+async function writeFile(dir, rel, file) {                  // a File streamed from disk, not read into memory
+  const parts = rel.split("/");
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+  await file.stream().pipeTo(await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable());
+}
+async function moveEdfs(r, out) {                            // private disk -> chosen folder
+  const root = await navigator.storage.getDirectory();
+  try {
+    const dir = await root.getDirectoryHandle(r.edfDir);
+    for (const name of r.files) await writeFile(out, `${r.folder}/${name}`, await (await dir.getFileHandle(name)).getFile());
+  } finally { await root.removeEntry(r.edfDir, { recursive: true }).catch(() => {}); }
+}
+$("#toEdf").onclick = () => {
+  const recs = edfItems();
+  for (const it of recs) { it.estatus = el("td", { className: "status" }); setStatus(it.estatus, canWriteFolder ? "not saved" : "", "wait"); }
+  $("#edfTable tbody").replaceChildren(...recs.map((it) => el("tr", {}, [nameCell(it),
+    el("td", { textContent: subjectsOf(checks[it.path]).join(", ") }),
+    el("td", { className: "num", textContent: gb(edfBytes(checks[it.path])) }), it.estatus])));
+  $("#edfSize").textContent = `about ${gb(recs.reduce((t, it) => t + edfBytes(checks[it.path]), 0))} for ${recs.length} recording${recs.length === 1 ? "" : "s"}`;
+  $("#edfNoFolder").hidden = canWriteFolder; $("#edfHint").hidden = !canWriteFolder;
+  $("#edfState").textContent = ""; $("#edfNote").textContent = "";
+  show("edf");
+};
+$("#saveEdf").onclick = async () => {
+  let out;
+  try { out = await window.showDirectoryPicker({ id: "hfo-edf", mode: "readwrite", startIn: "downloads" }); } catch { return; }
+  const recs = edfItems();
+  running = true; cancelled = false; refresh();
+  label($("#edfState"), "Saving the EDF copies…", true); $("#edfNote").textContent = `into ${out.name}`;
+  const lock = await navigator.wakeLock?.request("screen").catch(() => null);
+  let done = 0, failed = 0;
+  try {
+    const pool = await useEngines(workerCount(recs.length));
+    await mountAll(pool);
+    const queue = [...recs];
+    note("edf", `0/${recs.length}`);
+    await Promise.all(pool.map(async (engine) => {
+      while (queue.length && !cancelled) {
+        const it = queue.shift();
+        setStatus(it.estatus, "writing…", "busy", 0);
+        try {
+          const r = await engine.call("edf", { path: it.path, kind: it.kind }, (m) => {
+            if (m.edf) setStatus(it.estatus, `writing… ${Math.floor(m.edf.fraction * 100)}%`, "busy", m.edf.fraction);
+          });
+          setStatus(it.estatus, "copying into the folder…", "busy");
+          await moveEdfs(r, out);
+          setStatus(it.estatus, `✓ ${r.files.length} file${r.files.length === 1 ? "" : "s"}`, "ok");
+        } catch (e) {
+          failed++; setStatus(it.estatus, `✗ ${e.message}`, "err"); log(`EDF ✗ ${it.path}: ${e.message}`);
+        }
+        note("edf", `${++done}/${recs.length}`);
+      }
+    }));
+    $("#edfState").textContent = failed ? `${done - failed} saved, ${failed} failed` : "Saved";
+    $("#edfNote").textContent = `into ${out.name}`;
+  } catch (e) {
+    $("#edfState").textContent = "Stopped"; $("#edfNote").textContent = e.message;
+  } finally { lock?.release(); running = false; refresh(); }
+};
+
+// ---- buttons, start ----------------------------------------------------------------------------
+function refresh() {
+  const anyFormat = formats().length > 0;
+  $("#choose").disabled = !ready || !anyFormat || reading;
+  label($("#choose"), reading ? "Reading the folder…" : !ready ? "Preparing…" : "Choose a folder…", reading || !ready);
+  $("#fmtNote").hidden = anyFormat;
+  $("#same").hidden = !tree.length;
+  $("#same").disabled = !ready || !anyFormat || running;
+  $("#same").textContent = `Continue with “${folderName}”`;
+  $("#toSettings").disabled = running || !readable().length;
+  label($("#toSettings"), running ? "Reading the recordings…" : "Next: HFO criteria →", running);
+  $("#go").disabled = !ready || running || !readable().length;
+  $("#saveEdf").disabled = !ready || running || !canWriteFolder || !edfItems().length;
+  for (const b of document.querySelectorAll("[data-panel=edf] .back, #toEdf, #again")) b.disabled = running;
+  label($("#go"), !ready ? "Preparing…" : `Start detection (${readable().length} recording${readable().length === 1 ? "" : "s"})`, !ready);
+}
+$("#cancel").onclick = () => {
+  if (!confirm("Stop the detection? The recordings being processed will have no results.")) return;
+  cancelled = true; engines.forEach((e) => e.stop()); ready = false; refresh();
+  engineStatus("Stopping, and restarting the analysis engine…", true);
+  startEngines().then(() => { ready = true; refresh(); engineStatus(""); show("settings"); }).catch((e) => fail(e.message));
+};
+function engineStatus(text, busy = false) {
+  const e = $("#engine"); label(e, text, busy); e.hidden = !text; e.classList.toggle("error", !busy && !!text);
+}
+function fail(msg) { engineStatus(`The analysis engine could not start: ${msg}. An internet connection is needed the first time.`); }
 
 setForm();
-if (location.protocol === "file:") {
-  $("#fileWarning").hidden = false;
-  engineStatus("");
-} else {
-  startEngines().then((v) => {
-    ready = true; refresh(); engineStatus("");
-    $("#versions").textContent = `Analysis engine: Pyodide ${v.pyodide} (Python ${v.python})`;
-  }).catch((e) => fail(e.message));
-}
+show("folder");
+engineStatus("Preparing the analysis engine… (about 40 MB the first time, then kept by the browser)", true);
+if (location.protocol === "file:") { $("#fileWarning").hidden = false; engineStatus(""); }
+else startEngines().then((v) => {
+  ready = true; refresh(); engineStatus("");
+  $("#versions").textContent = `Analysis engine: Pyodide ${v.pyodide} (Python ${v.python})`;
+  if (tree.length && !items.length) preview();
+}).catch((e) => fail(e.message));
